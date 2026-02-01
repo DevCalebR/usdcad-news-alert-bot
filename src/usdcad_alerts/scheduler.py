@@ -1,9 +1,8 @@
 import hashlib
 import logging
 from datetime import datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
-
-from apscheduler.schedulers.background import BackgroundScheduler
 
 from . import bias as bias_module
 from . import calendar_ff
@@ -14,6 +13,38 @@ from . import oanda
 from .notifiers import build_notifier_from_env
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _is_speech_event(event: dict) -> bool:
+    name = str(event.get("event", "")).lower()
+    category = str(event.get("category", "")).lower()
+    return "speaks" in name or "speech" in category
+
+
+def apply_event_filters(
+    events: list[dict],
+    *,
+    min_importance: int,
+    max_events: int,
+    exclude_speeches: bool,
+) -> tuple[list[dict], dict]:
+    relevant = [e for e in events if bias_module.is_usdcad_relevant(e)]
+    by_importance = [e for e in relevant if int(e.get("importance", 0) or 0) >= min_importance]
+    if exclude_speeches:
+        speech_filtered = [e for e in by_importance if not _is_speech_event(e)]
+    else:
+        speech_filtered = by_importance
+
+    ranked = sorted(speech_filtered, key=lambda e: bias_module.event_weight(e), reverse=True)
+    selected = ranked[:max_events]
+    stats = {
+        "fetched": len(events),
+        "relevant": len(relevant),
+        "after_importance": len(by_importance),
+        "after_speeches": len(speech_filtered),
+        "selected": len(selected),
+    }
+    return selected, stats
 
 
 def _event_id(event: dict, alert_time: datetime, alert_type: str) -> str:
@@ -50,7 +81,9 @@ def _send_alert(event: dict, alert_type: str, minutes: int | None = None) -> Non
     LOGGER.info(message)
 
 
-def schedule_events() -> BackgroundScheduler:
+def schedule_events() -> Any:
+    from apscheduler.schedulers.background import BackgroundScheduler
+
     config.require_calendar_keys()
     tz = ZoneInfo(config.TIMEZONE)
     scheduler = BackgroundScheduler(timezone=tz)
@@ -60,11 +93,16 @@ def schedule_events() -> BackgroundScheduler:
         events = calendar_te.fetch_events_us_ca(days_ahead=14)
     else:
         events = calendar_ff.fetch_events_usdcad_ff(days_ahead=14)
-    relevant = [e for e in events if bias_module.is_usdcad_relevant(e)]
-    _mark_conflicts(relevant)
-
-    top_n = 20
-    ranked = sorted(relevant, key=lambda e: bias_module.event_weight(e), reverse=True)[:top_n]
+    min_importance = config.get_min_importance()
+    max_events = config.get_max_events()
+    exclude_speeches = config.get_exclude_speeches()
+    ranked, stats = apply_event_filters(
+        events,
+        min_importance=min_importance,
+        max_events=max_events,
+        exclude_speeches=exclude_speeches,
+    )
+    _mark_conflicts(ranked)
 
     now = datetime.now(tz)
     scheduled_preview: list[tuple[datetime, str, str]] = []
@@ -93,11 +131,16 @@ def schedule_events() -> BackgroundScheduler:
 
     total_jobs = len(scheduled_preview)
     LOGGER.info(
-        "Scheduler startup: provider=%s fetched=%d relevant=%d selected=%d jobs=%d",
+        (
+            "Scheduler startup: provider=%s fetched=%d relevant=%d "
+            "after_min_importance=%d after_speech_filter=%d selected=%d jobs=%d"
+        ),
         provider,
-        len(events),
-        len(relevant),
-        len(ranked),
+        stats["fetched"],
+        stats["relevant"],
+        stats["after_importance"],
+        stats["after_speeches"],
+        stats["selected"],
         total_jobs,
     )
     for run_time, event_name, alert_type in sorted(scheduled_preview, key=lambda x: x[0])[:5]:

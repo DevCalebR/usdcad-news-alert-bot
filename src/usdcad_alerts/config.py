@@ -7,12 +7,34 @@ load_dotenv()
 
 TIMEZONE = os.getenv("TIMEZONE", "America/New_York")
 CALENDAR_PROVIDER = os.getenv("CALENDAR_PROVIDER", "forexfactory").strip().lower()
+MIN_IMPORTANCE = os.getenv("MIN_IMPORTANCE", "2")
+MAX_EVENTS = os.getenv("MAX_EVENTS", "12")
+EXCLUDE_SPEECHES = os.getenv("EXCLUDE_SPEECHES", "1")
+
+
+def _parse_int(value: str, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_bool_int(value: str, default: bool) -> bool:
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
 
 
 @dataclass(frozen=True)
 class Settings:
     te_api_key: str | None
     calendar_provider: str
+    min_importance: int
+    max_events: int
+    exclude_speeches: bool
     telegram_token: str | None
     telegram_chat_id: str | None
     oanda_token: str | None
@@ -25,6 +47,9 @@ def get_settings() -> Settings:
     return Settings(
         te_api_key=os.getenv("TE_API_KEY"),
         calendar_provider=CALENDAR_PROVIDER,
+        min_importance=max(1, _parse_int(MIN_IMPORTANCE, 2)),
+        max_events=max(1, _parse_int(MAX_EVENTS, 12)),
+        exclude_speeches=_parse_bool_int(EXCLUDE_SPEECHES, True),
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID"),
         oanda_token=os.getenv("OANDA_TOKEN"),
@@ -45,6 +70,18 @@ def get_calendar_provider() -> str:
     if provider not in {"forexfactory", "tradingeconomics"}:
         return "forexfactory"
     return provider
+
+
+def get_min_importance() -> int:
+    return get_settings().min_importance
+
+
+def get_max_events() -> int:
+    return get_settings().max_events
+
+
+def get_exclude_speeches() -> bool:
+    return get_settings().exclude_speeches
 
 
 def oanda_enabled() -> bool:

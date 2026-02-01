@@ -15,6 +15,9 @@ By default it uses ForexFactory calendar scraping (free) with a local 10-minute 
 ```
 TE_API_KEY=your_tradingeconomics_key
 CALENDAR_PROVIDER=forexfactory
+MIN_IMPORTANCE=2
+MAX_EVENTS=12
+EXCLUDE_SPEECHES=1
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
 OANDA_TOKEN=your_oanda_token
@@ -26,6 +29,9 @@ TIMEZONE=America/New_York
 Notes:
 - Default calendar provider is `forexfactory`.
 - Set `CALENDAR_PROVIDER=tradingeconomics` to use TradingEconomics (`TE_API_KEY` required in that mode).
+- `MIN_IMPORTANCE` drops low-impact events (default `2`).
+- `MAX_EVENTS` caps ranked events sent to scheduler/list output (default `12`).
+- `EXCLUDE_SPEECHES=1` removes speech-only events like "FOMC Member ... Speaks" (default enabled).
 - Telegram and OANDA are optional; alerts fall back to stdout if Telegram is missing.
 - `OANDA_ENV` can be `practice` or `live`.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.

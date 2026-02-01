@@ -18,9 +18,13 @@ def list_events() -> None:
         events = calendar_te.fetch_events_us_ca(days_ahead=14)
     else:
         events = calendar_ff.fetch_events_usdcad_ff(days_ahead=14)
-    relevant = [e for e in events if bias.is_usdcad_relevant(e)]
-    ranked = sorted(relevant, key=bias.event_weight, reverse=True)
-    for event in ranked:
+    selected, _ = scheduler_module.apply_event_filters(
+        events,
+        min_importance=config.get_min_importance(),
+        max_events=config.get_max_events(),
+        exclude_speeches=config.get_exclude_speeches(),
+    )
+    for event in selected:
         weight = bias.event_weight(event)
         print(formatters.format_event_line(event, weight))
 
