@@ -9,6 +9,12 @@ import requests
 LOGGER = logging.getLogger(__name__)
 TE_CALENDAR_URL = "https://api.tradingeconomics.com/calendar"
 ET_TZ = ZoneInfo("America/New_York")
+ALLOWED_COUNTRIES = {
+    "united states",
+    "united states of america",
+    "usa",
+    "canada",
+}
 
 
 def _get_te_api_key() -> str:
@@ -52,16 +58,17 @@ def _to_float(value):
         return None
 
 
+def normalize_country(value: str) -> str:
+    return str(value or "").strip().lower()
+
+
 def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
     api_key = _get_te_api_key()
     today_utc = datetime.now(timezone.utc).date()
     end_date = today_utc + timedelta(days=days_ahead)
 
-    # TradingEconomics country filter accepts a pipe-delimited list.
-    # requests handles URL encoding, so "United States|Canada" is sent safely.
     params = {
         "c": api_key,
-        "country": "United States|Canada",
         "d1": today_utc.isoformat(),
         "d2": end_date.isoformat(),
         "format": "json",
@@ -100,11 +107,13 @@ def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
             return []
 
         events: list[dict] = []
+        seen_countries: set[str] = set()
         for item in data:
             if not isinstance(item, dict):
                 continue
             country = str(item.get("Country") or "")
-            if country not in {"United States", "Canada"}:
+            seen_countries.add(country)
+            if normalize_country(country) not in ALLOWED_COUNTRIES:
                 continue
             date_value = item.get("Date") or item.get("date")
             if not date_value:
@@ -132,6 +141,14 @@ def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
                     "actual": _to_float(item.get("Actual")),
                     "source": "tradingeconomics",
                 }
+            )
+
+        if len(data) >= 10 and not events:
+            top_countries = sorted({c.strip() for c in seen_countries if c.strip()})[:10]
+            LOGGER.debug(
+                "TradingEconomics returned %s rows but 0 US/Canada rows after client filter; countries=%s",
+                len(data),
+                ",".join(top_countries),
             )
 
         return events

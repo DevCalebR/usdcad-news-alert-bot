@@ -45,11 +45,18 @@ def test_fetch_events_us_ca_parses_events(monkeypatch):
             "Importance": 3,
             "Date": "2026-02-03T09:00:00+00:00",
         },
+        {
+            "Country": "Thailand",
+            "Category": "PPI",
+            "Event": "Producer Prices",
+            "Importance": 1,
+            "Date": "2026-02-04T10:00:00+00:00",
+        },
     ]
 
     def fake_get(url, params, timeout):
         assert url == calendar_te.TE_CALENDAR_URL
-        assert params["country"] == "United States|Canada"
+        assert "country" not in params
         assert params["format"] == "json"
         return DummyResponse(payload=fixture)
 
@@ -78,3 +85,42 @@ def test_fetch_events_us_ca_parses_events(monkeypatch):
     assert events[1]["forecast"] is None
     assert events[1]["previous"] is None
     assert events[1]["actual"] is None
+
+
+def test_fetch_events_us_ca_accepts_country_variants(monkeypatch):
+    fixture = [
+        {
+            "Country": " USA ",
+            "Category": "Jobs",
+            "Event": "NFP",
+            "Importance": 3,
+            "Date": "2026-02-05T13:30:00Z",
+        },
+        {
+            "Country": "United States of America",
+            "Category": "CPI",
+            "Event": "Inflation Rate YoY",
+            "Importance": 3,
+            "Date": "2026-02-06T13:30:00Z",
+        },
+        {
+            "Country": "Mexico",
+            "Category": "GDP",
+            "Event": "GDP Annual Growth Rate",
+            "Importance": 2,
+            "Date": "2026-02-06T12:00:00Z",
+        },
+    ]
+
+    monkeypatch.setattr(calendar_te, "_get_te_api_key", lambda: "key")
+    monkeypatch.setattr(
+        calendar_te.requests, "get", lambda url, params, timeout: DummyResponse(payload=fixture)
+    )
+
+    events = calendar_te.fetch_events_us_ca(days_ahead=1)
+
+    assert len(events) == 2
+    assert {calendar_te.normalize_country(e["country"]) for e in events} == {
+        "usa",
+        "united states of america",
+    }
