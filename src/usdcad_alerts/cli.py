@@ -1,0 +1,54 @@
+import argparse
+import logging
+import time
+
+from . import bias, calendar_te, config, formatters, scheduler as scheduler_module
+from .notifiers import build_notifier_from_env
+
+
+def _setup_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+
+def list_events() -> None:
+    config.require_calendar_keys()
+    events = calendar_te.fetch_events_us_ca(days_ahead=14)
+    relevant = [e for e in events if bias.is_usdcad_relevant(e)]
+    ranked = sorted(relevant, key=bias.event_weight, reverse=True)
+    for event in ranked:
+        weight = bias.event_weight(event)
+        print(formatters.format_event_line(event, weight))
+
+
+def test_notify() -> None:
+    notifier = build_notifier_from_env()
+    notifier.send("USD/CAD alert bot test notification (plain text).")
+
+
+def run() -> None:
+    _setup_logging()
+    config.require_calendar_keys()
+    sched = scheduler_module.schedule_events()
+    sched.start()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        sched.shutdown(wait=False)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="usdcad_alerts")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("list-events", help="List upcoming USD/CAD-relevant events")
+    subparsers.add_parser("test-notify", help="Send a test notification")
+    subparsers.add_parser("run", help="Run the alert scheduler")
+
+    args = parser.parse_args()
+    if args.command == "list-events":
+        list_events()
+    elif args.command == "test-notify":
+        test_notify()
+    else:
+        run()

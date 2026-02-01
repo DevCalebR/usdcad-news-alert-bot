@@ -1,2 +1,62 @@
-Dependencies:
-- requests
+# USD/CAD News Alert Bot (Plain Text)
+
+This bot fetches upcoming US/Canada economic events, ranks them, and schedules plain-text alerts with optional USD/CAD context from OANDA.
+
+## macOS setup
+1) Create and activate a virtual environment:
+   `python3 -m venv venv && source venv/bin/activate`
+2) Install dependencies:
+   `pip install -r requirements.txt`
+3) Create `.env`:
+   `cp .env.example .env` (or create it manually with the template below)
+
+## .env template
+```
+TE_API_KEY=your_tradingeconomics_key
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+TELEGRAM_CHAT_ID=your_chat_id
+OANDA_TOKEN=your_oanda_token
+OANDA_ACCOUNT_ID=your_oanda_account_id
+OANDA_ENV=practice
+TIMEZONE=America/New_York
+```
+
+Notes:
+- `TE_API_KEY` is required for calendar commands.
+- Telegram and OANDA are optional; alerts fall back to stdout if Telegram is missing.
+- `OANDA_ENV` can be `practice` or `live`.
+
+## Telegram setup (BotFather + chat ID)
+1) In Telegram, talk to `@BotFather` and create a bot with `/newbot`.
+2) Copy the bot token into `TELEGRAM_BOT_TOKEN`.
+3) Get your chat ID:
+   - Start a conversation with your bot and send a message.
+   - Visit `https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates` in a browser.
+   - Find `chat.id` in the response and set `TELEGRAM_CHAT_ID`.
+
+## OANDA token notes
+- Create a personal access token in the OANDA portal.
+- Use the practice account unless you explicitly want live.
+- `OANDA_ACCOUNT_ID` is required for context; otherwise context is disabled.
+
+## Commands
+- List upcoming events:
+  `python -m usdcad_alerts list-events`
+- Send a test alert:
+  `python -m usdcad_alerts test-notify`
+- Run the scheduler:
+  `python -m usdcad_alerts run`
+
+## Example alert output
+```
+USD/CAD ALERT (T-60m)
+Event: CPI (United States)
+Time (ET): 2026-02-01 08:30 ET
+Forecast: 2.1
+Previous: 1.9
+Bias: BUY | Confidence: 0.70
+Expected volatility: high
+No-trade: Price sitting at/above prior day high.
+Levels: close=1.34567 PDH=1.34650 PDL=1.33920 ATR(H1,14)=0.00180
+Plan before: Keep size small or stay flat until data prints. | Set alerts around prior day high/low if available. | Invalidation: bias is void if price breaks opposite level pre-release.
+```
