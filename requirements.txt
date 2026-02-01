@@ -3,3 +3,5 @@ python-dotenv
 apscheduler
 pytz
 pytest
+beautifulsoup4
+lxml

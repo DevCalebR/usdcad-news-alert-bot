@@ -2,7 +2,7 @@ import argparse
 import logging
 import time
 
-from . import bias, calendar_te, config, formatters, scheduler as scheduler_module
+from . import bias, calendar_ff, calendar_te, config, formatters, scheduler as scheduler_module
 from .notifiers import build_notifier_from_env
 
 
@@ -12,7 +12,11 @@ def _setup_logging() -> None:
 
 def list_events() -> None:
     config.require_calendar_keys()
-    events = calendar_te.fetch_events_us_ca(days_ahead=14)
+    provider = config.get_calendar_provider()
+    if provider == "tradingeconomics":
+        events = calendar_te.fetch_events_us_ca(days_ahead=14)
+    else:
+        events = calendar_ff.fetch_events_usdcad_ff(days_ahead=14)
     relevant = [e for e in events if bias.is_usdcad_relevant(e)]
     ranked = sorted(relevant, key=bias.event_weight, reverse=True)
     for event in ranked:

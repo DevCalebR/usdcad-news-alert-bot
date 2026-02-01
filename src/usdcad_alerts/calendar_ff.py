@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import logging
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import requests
+from bs4 import BeautifulSoup
+
+LOGGER = logging.getLogger(__name__)
+FF_CALENDAR_URL = "https://www.forexfactory.com/calendar"
+ET_TZ = ZoneInfo("America/New_York")
+CACHE_PATH = Path(".cache/forexfactory_calendar.html")
+CACHE_TTL_SECONDS = 600
+USD_CAD_COUNTRY_MAP = {"USD": "United States", "CAD": "Canada"}
+
+
+def parse_number(value: str):
+    text = str(value or "").strip()
+    if not text or text in {"-", "—", "N/A", "n/a"}:
+        return None
+
+    text = text.replace(",", "").replace(" ", "")
+    match = re.search(r"([-+]?\d*\.?\d+)([KMBkmb%]?)", text)
+    if not match:
+        return None
+
+    number = float(match.group(1))
+    suffix = match.group(2).upper()
+    if suffix == "K":
+        return number * 1_000
+    if suffix == "M":
+        return number * 1_000_000
+    if suffix == "B":
+        return number * 1_000_000_000
+    return number
+
+
+def _cache_is_fresh(path: Path, ttl_seconds: int) -> bool:
+    if not path.exists():
+        return False
+    age = time.time() - path.stat().st_mtime
+    return age < ttl_seconds
+
+
+def _fetch_calendar_html() -> str:
+    if _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS):
+        return CACHE_PATH.read_text(encoding="utf-8")
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/122.0.0.0 Safari/537.36"
+        )
+    }
+    backoffs = [0.5, 1.0, 2.0]
+    for attempt in range(len(backoffs) + 1):
+        try:
+            response = requests.get(FF_CALENDAR_URL, headers=headers, timeout=15)
+        except requests.RequestException as exc:
+            if attempt < len(backoffs):
+                time.sleep(backoffs[attempt])
+                continue
+            LOGGER.warning("ForexFactory request failed after retries: %s", exc)
+            return ""
+
+        status = response.status_code
+        if status == 429 or status >= 500:
+            if attempt < len(backoffs):
+                time.sleep(backoffs[attempt])
+                continue
+            LOGGER.warning("ForexFactory request failed after retries (HTTP %s).", status)
+            return ""
+        if status < 200 or status >= 300:
+            LOGGER.warning("ForexFactory request failed with HTTP %s.", status)
+            return ""
+
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_PATH.write_text(response.text, encoding="utf-8")
+        return response.text
+
+    LOGGER.warning("ForexFactory request failed after retries.")
+    return ""
+
+
+def _extract_cell_text(row, selector: str) -> str:
+    cell = row.select_one(selector)
+    if not cell:
+        return ""
+    return cell.get_text(" ", strip=True)
+
+
+def _parse_importance(row) -> int:
+    impact_cell = row.select_one(".calendar__impact")
+    if not impact_cell:
+        return 1
+
+    classes = " ".join(impact_cell.get("class", []))
+    impact_html = str(impact_cell).lower()
+    if "high" in classes.lower() or "high" in impact_html:
+        return 3
+    if "medium" in classes.lower() or "med" in impact_html:
+        return 2
+    if "low" in classes.lower() or "low" in impact_html:
+        return 1
+
+    icons = impact_cell.select(".impact, .icon, i")
+    if len(icons) >= 3:
+        return 3
+    if len(icons) == 2:
+        return 2
+    return 1
+
+
+def _parse_date_text(date_text: str, now_et: datetime) -> datetime.date | None:
+    text = (date_text or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"\s+", " ", text)
+    text = text.replace(",", "")
+    text = re.sub(r"^\w+\s+", "", text)
+
+    candidates = [
+        "%b %d %Y",
+        "%B %d %Y",
+        "%b %d",
+        "%B %d",
+        "%Y-%m-%d",
+    ]
+    for fmt in candidates:
+        try:
+            parsed = datetime.strptime(text, fmt)
+            if "%Y" in fmt:
+                return parsed.date()
+            year = now_et.year
+            candidate = parsed.replace(year=year).date()
+            if candidate < (now_et.date() - timedelta(days=180)):
+                return parsed.replace(year=year + 1).date()
+            return candidate
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_time_text(time_text: str):
+    text = (time_text or "").strip()
+    if not text or text.lower() == "all day":
+        return None
+    cleaned = text.replace(".", "").upper()
+    for fmt in ("%I:%M%p", "%I%p", "%H:%M", "%H%M"):
+        try:
+            return datetime.strptime(cleaned, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def _iter_calendar_rows(soup: BeautifulSoup):
+    rows = soup.select("tr.calendar__row")
+    if rows:
+        return rows
+    return soup.select("tr[class*='calendar__row']")
+
+
+def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
+    html = _fetch_calendar_html()
+    if not html:
+        return []
+
+    now_et = datetime.now(ET_TZ)
+    end_et = now_et + timedelta(days=days_ahead)
+    soup = BeautifulSoup(html, "lxml")
+
+    events: list[dict] = []
+    last_date = None
+    last_time = None
+
+    for row in _iter_calendar_rows(soup):
+        date_text = _extract_cell_text(row, ".calendar__date")
+        if date_text:
+            parsed_date = _parse_date_text(date_text, now_et)
+            if parsed_date is not None:
+                last_date = parsed_date
+            else:
+                LOGGER.debug("Could not parse ForexFactory date: %s", date_text)
+
+        time_text = _extract_cell_text(row, ".calendar__time")
+        parsed_time = _parse_time_text(time_text) if time_text else None
+        if time_text and parsed_time is None:
+            LOGGER.debug("Skipping row with unsupported time text: %s", time_text)
+            continue
+        if parsed_time is not None:
+            last_time = parsed_time
+
+        if last_date is None or last_time is None:
+            continue
+
+        currency = _extract_cell_text(row, ".calendar__currency").upper()
+        if currency not in USD_CAD_COUNTRY_MAP:
+            continue
+
+        event_name = _extract_cell_text(row, ".calendar__event")
+        if not event_name:
+            continue
+
+        dt_et = datetime.combine(last_date, last_time, tzinfo=ET_TZ)
+        if dt_et < now_et or dt_et > end_et:
+            continue
+
+        events.append(
+            {
+                "country": USD_CAD_COUNTRY_MAP[currency],
+                "category": "",
+                "event": event_name,
+                "importance": _parse_importance(row),
+                "datetime_et": dt_et,
+                "forecast": parse_number(_extract_cell_text(row, ".calendar__forecast")),
+                "previous": parse_number(_extract_cell_text(row, ".calendar__previous")),
+                "actual": parse_number(_extract_cell_text(row, ".calendar__actual")),
+                "source": "forexfactory",
+            }
+        )
+
+    return sorted(events, key=lambda item: item["datetime_et"])

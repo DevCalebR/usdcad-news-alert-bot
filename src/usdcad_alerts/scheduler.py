@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from . import bias as bias_module
+from . import calendar_ff
 from . import calendar_te
 from . import config
 from . import formatters
@@ -54,7 +55,11 @@ def schedule_events() -> BackgroundScheduler:
     tz = ZoneInfo(config.TIMEZONE)
     scheduler = BackgroundScheduler(timezone=tz)
 
-    events = calendar_te.fetch_events_us_ca(days_ahead=14)
+    provider = config.get_calendar_provider()
+    if provider == "tradingeconomics":
+        events = calendar_te.fetch_events_us_ca(days_ahead=14)
+    else:
+        events = calendar_ff.fetch_events_usdcad_ff(days_ahead=14)
     relevant = [e for e in events if bias_module.is_usdcad_relevant(e)]
     _mark_conflicts(relevant)
 
