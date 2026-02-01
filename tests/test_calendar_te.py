@@ -1,0 +1,68 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from usdcad_alerts import calendar_te
+
+
+class DummyResponse:
+    def __init__(self, status_code=200, payload=None):
+        self.status_code = status_code
+        self._payload = payload or []
+
+    def json(self):
+        return self._payload
+
+
+def test_fetch_events_us_ca_parses_events(monkeypatch):
+    fixture = [
+        {
+            "Country": "United States",
+            "Category": "GDP",
+            "Event": "GDP Growth Rate QoQ",
+            "Importance": 3,
+            "Date": "2026-02-01T13:30:00Z",
+            "Forecast": "2.1",
+            "Previous": "1.9",
+            "Actual": "2.0",
+        },
+        {
+            "Country": "Canada",
+            "Category": "Employment",
+            "Event": "Unemployment Rate",
+            "Importance": "2",
+            "Date": "2026-02-02T08:00:00",
+        },
+    ]
+
+    def fake_get(url, params, timeout):
+        assert url == calendar_te.TE_CALENDAR_URL
+        assert params["country"] == "United States,Canada"
+        assert params["format"] == "json"
+        return DummyResponse(payload=fixture)
+
+    monkeypatch.setattr(calendar_te, "_get_te_api_key", lambda: "key")
+    monkeypatch.setattr(calendar_te.requests, "get", fake_get)
+
+    events = calendar_te.fetch_events_us_ca(days_ahead=1)
+
+    assert len(events) == 2
+    for event in events:
+        assert event["source"] == "tradingeconomics"
+        assert isinstance(event["importance"], int)
+        assert event["datetime_et"].tzinfo is not None
+        assert event["datetime_et"].tzinfo == ZoneInfo("America/New_York")
+        assert "country" in event
+        assert "category" in event
+        assert "event" in event
+        assert "forecast" in event
+        assert "previous" in event
+        assert "actual" in event
+
+    assert events[0]["forecast"] == 2.1
+    assert events[0]["previous"] == 1.9
+    assert events[0]["actual"] == 2.0
+    assert events[1]["forecast"] is None
+    assert events[1]["previous"] is None
+    assert events[1]["actual"] is None
