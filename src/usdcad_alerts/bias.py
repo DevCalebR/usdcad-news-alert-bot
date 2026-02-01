@@ -1,41 +1,58 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-
-HIGH_TIER = (
-    "CPI",
-    "INFLATION",
-    "NONFARM",
-    "PAYROLL",
-    "NFP",
-    "EMPLOYMENT",
-    "JOBS",
-    "RATE DECISION",
-    "INTEREST RATE",
-    "FOMC",
-    "FED",
-    "BOC",
-)
-
-MEDIUM_TIER = (
-    "GDP",
-    "RETAIL SALES",
-    "ISM",
-    "PMI",
-    "PPI",
-)
-
 
 def _normalize(text: str) -> str:
     return (text or "").upper()
 
 
+def _event_text(event_name: str, category: str) -> str:
+    return f"{_normalize(event_name)} {_normalize(category)}".strip()
+
+
+def _is_speech_event(text: str) -> bool:
+    return "SPEAK" in text or "SPEECH" in text
+
+
+def _event_base_weight(event_name: str, category: str) -> float:
+    text = _event_text(event_name, category)
+
+    if _is_speech_event(text):
+        return 8.0
+    if "OIL INVENTORIES" in text or "NATURAL GAS STORAGE" in text:
+        return 8.0
+
+    if (
+        "NON-FARM EMPLOYMENT CHANGE" in text
+        or "NFP" in text
+        or "EMPLOYMENT CHANGE" in text
+        or "UNEMPLOYMENT RATE" in text
+        or "CPI" in text
+        or "INFLATION" in text
+        or "RATE DECISION" in text
+        or "INTEREST RATE DECISION" in text
+    ):
+        return 30.0
+
+    if "ISM MANUFACTURING PMI" in text or "ISM SERVICES PMI" in text or "SERVICES PMI" in text:
+        return 22.0
+
+    if "ADP" in text:
+        return 18.0
+
+    if "INITIAL JOBLESS CLAIMS" in text or "UNEMPLOYMENT CLAIMS" in text or "WEEKLY CLAIMS" in text:
+        return 14.0
+
+    if "GDP" in text or "RETAIL SALES" in text or "PMI" in text or "PPI" in text:
+        return 18.0
+
+    return 10.0
+
+
 def _tier_score(event_name: str, category: str) -> int:
-    combined = f"{event_name} {category}"
-    upper = _normalize(combined)
-    if any(key in upper for key in HIGH_TIER):
+    base = _event_base_weight(event_name, category)
+    if base >= 30:
         return 3
-    if any(key in upper for key in MEDIUM_TIER):
+    if base >= 18:
         return 2
     return 1
 
@@ -48,9 +65,14 @@ def is_usdcad_relevant(event_dict: dict) -> bool:
 
 
 def event_weight(event_dict: dict) -> float:
-    tier = _tier_score(event_dict.get("event", ""), event_dict.get("category", ""))
+    base = _event_base_weight(event_dict.get("event", ""), event_dict.get("category", ""))
     importance = event_dict.get("importance", 0)
-    return float(tier * 10 + importance)
+    try:
+        importance_num = float(importance)
+    except (TypeError, ValueError):
+        importance_num = 1.0
+    importance_num = max(1.0, min(3.0, importance_num))
+    return base + importance_num
 
 
 def _direction_from_forecast(event_dict: dict) -> str | None:

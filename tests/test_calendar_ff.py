@@ -25,3 +25,4 @@ def test_fetch_events_usdcad_ff_parses_and_filters(monkeypatch):
     assert all(e["source"] == "forexfactory" for e in events)
     assert all(e["datetime_et"].tzinfo == ZoneInfo("America/New_York") for e in events)
     assert all(e["importance"] in {1, 2, 3} for e in events)
+    assert {e["importance"] for e in events} == {1, 2, 3}

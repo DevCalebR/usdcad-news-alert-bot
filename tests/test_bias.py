@@ -36,3 +36,20 @@ def test_compute_pre_event_bias_shape_and_bounds():
         ]
     ).issubset(result.keys())
     assert 0.5 <= result["confidence"] <= 0.85
+
+
+def test_weight_ordering_for_key_events():
+    nfp = {"event": "Non-Farm Employment Change", "category": "Labor", "importance": 3}
+    ism = {"event": "ISM Services PMI", "category": "PMI", "importance": 2}
+    speaker = {"event": "FOMC Member Williams Speaks", "category": "Speech", "importance": 3}
+    assert bias.event_weight(nfp) > bias.event_weight(ism) > bias.event_weight(speaker)
+
+
+def test_canada_employment_change_top_tier_weight():
+    event = {
+        "country": "Canada",
+        "event": "Employment Change",
+        "category": "Labor",
+        "importance": 3,
+    }
+    assert bias.event_weight(event) >= 30

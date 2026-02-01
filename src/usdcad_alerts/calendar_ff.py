@@ -95,20 +95,33 @@ def _extract_cell_text(row, selector: str) -> str:
 
 
 def _parse_importance(row) -> int:
-    impact_cell = row.select_one(".calendar__impact")
+    impact_cell = row.select_one(".calendar__impact, td[class*='impact']")
     if not impact_cell:
         return 1
 
-    classes = " ".join(impact_cell.get("class", []))
-    impact_html = str(impact_cell).lower()
-    if "high" in classes.lower() or "high" in impact_html:
+    tokens: list[str] = []
+    tokens.extend([str(c).lower() for c in impact_cell.get("class", [])])
+    for attr in ("title", "data-impact", "aria-label"):
+        value = impact_cell.get(attr)
+        if value:
+            tokens.append(str(value).lower())
+
+    for node in impact_cell.select("*"):
+        tokens.extend([str(c).lower() for c in node.get("class", [])])
+        for attr in ("title", "data-impact", "aria-label"):
+            value = node.get(attr)
+            if value:
+                tokens.append(str(value).lower())
+
+    token_text = " ".join(tokens)
+    if any(key in token_text for key in ("high", "red")) or " 3 " in f" {token_text} ":
         return 3
-    if "medium" in classes.lower() or "med" in impact_html:
+    if any(key in token_text for key in ("medium", "med", "orange")) or " 2 " in f" {token_text} ":
         return 2
-    if "low" in classes.lower() or "low" in impact_html:
+    if any(key in token_text for key in ("low", "yellow")) or " 1 " in f" {token_text} ":
         return 1
 
-    icons = impact_cell.select(".impact, .icon, i")
+    icons = impact_cell.select("[class*='impact'], .icon, i")
     if len(icons) >= 3:
         return 3
     if len(icons) == 2:
@@ -178,6 +191,7 @@ def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
     events: list[dict] = []
     last_date = None
     last_time = None
+    impact_counts = {1: 0, 2: 0, 3: 0}
 
     for row in _iter_calendar_rows(soup):
         date_text = _extract_cell_text(row, ".calendar__date")
@@ -211,12 +225,14 @@ def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
         if dt_et < now_et or dt_et > end_et:
             continue
 
+        importance = _parse_importance(row)
+        impact_counts[importance] += 1
         events.append(
             {
                 "country": USD_CAD_COUNTRY_MAP[currency],
                 "category": "",
                 "event": event_name,
-                "importance": _parse_importance(row),
+                "importance": importance,
                 "datetime_et": dt_et,
                 "forecast": parse_number(_extract_cell_text(row, ".calendar__forecast")),
                 "previous": parse_number(_extract_cell_text(row, ".calendar__previous")),
@@ -224,5 +240,13 @@ def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
                 "source": "forexfactory",
             }
         )
+
+    LOGGER.debug(
+        "ForexFactory parsed %d USD/CAD events (low=%d, med=%d, high=%d).",
+        len(events),
+        impact_counts[1],
+        impact_counts[2],
+        impact_counts[3],
+    )
 
     return sorted(events, key=lambda item: item["datetime_et"])
