@@ -2,12 +2,14 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import requests
 
 LOGGER = logging.getLogger(__name__)
 TE_CALENDAR_URL = "https://api.tradingeconomics.com/calendar"
+TE_COUNTRIES_PATH = "united states,canada"
 ET_TZ = ZoneInfo("America/New_York")
 ALLOWED_COUNTRIES = {
     "united states",
@@ -66,18 +68,16 @@ def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
     api_key = _get_te_api_key()
     today_utc = datetime.now(timezone.utc).date()
     end_date = today_utc + timedelta(days=days_ahead)
-
-    params = {
-        "c": api_key,
-        "d1": today_utc.isoformat(),
-        "d2": end_date.isoformat(),
-        "format": "json",
-    }
+    d1 = today_utc.isoformat()
+    d2 = end_date.isoformat()
+    countries = quote(TE_COUNTRIES_PATH, safe=",")
+    url = f"{TE_CALENDAR_URL}/country/{countries}/{d1}/{d2}"
+    params = {"c": api_key, "f": "json"}
 
     backoffs = [0.5, 1.0, 2.0]
     for attempt in range(len(backoffs) + 1):
         try:
-            response = requests.get(TE_CALENDAR_URL, params=params, timeout=15)
+            response = requests.get(url, params=params, timeout=15)
         except requests.RequestException:
             if attempt < len(backoffs):
                 time.sleep(backoffs[attempt])

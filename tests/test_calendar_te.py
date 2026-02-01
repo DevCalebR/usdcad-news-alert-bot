@@ -1,3 +1,4 @@
+import re
 from zoneinfo import ZoneInfo
 
 from usdcad_alerts import calendar_te
@@ -55,9 +56,12 @@ def test_fetch_events_us_ca_parses_events(monkeypatch):
     ]
 
     def fake_get(url, params, timeout):
-        assert url == calendar_te.TE_CALENDAR_URL
-        assert "country" not in params
-        assert params["format"] == "json"
+        assert re.match(
+            r"^https://api\.tradingeconomics\.com/calendar/country/united%20states,canada/\d{4}-\d{2}-\d{2}/\d{4}-\d{2}-\d{2}$",
+            url,
+        )
+        assert params["c"] == "key"
+        assert params["f"] == "json"
         return DummyResponse(payload=fixture)
 
     monkeypatch.setattr(calendar_te, "_get_te_api_key", lambda: "key")
@@ -113,9 +117,7 @@ def test_fetch_events_us_ca_accepts_country_variants(monkeypatch):
     ]
 
     monkeypatch.setattr(calendar_te, "_get_te_api_key", lambda: "key")
-    monkeypatch.setattr(
-        calendar_te.requests, "get", lambda url, params, timeout: DummyResponse(payload=fixture)
-    )
+    monkeypatch.setattr(calendar_te.requests, "get", lambda url, params, timeout: DummyResponse(payload=fixture))
 
     events = calendar_te.fetch_events_us_ca(days_ahead=1)
 
