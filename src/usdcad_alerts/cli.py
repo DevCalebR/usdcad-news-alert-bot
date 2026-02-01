@@ -8,6 +8,7 @@ from .notifiers import build_notifier_from_env
 
 def _setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("apscheduler").setLevel(logging.WARNING)
 
 
 def list_events() -> None:

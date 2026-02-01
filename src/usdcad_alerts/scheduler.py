@@ -63,11 +63,11 @@ def schedule_events() -> BackgroundScheduler:
     relevant = [e for e in events if bias_module.is_usdcad_relevant(e)]
     _mark_conflicts(relevant)
 
-    ranked = sorted(
-        relevant, key=lambda e: bias_module.event_weight(e), reverse=True
-    )[:20]
+    top_n = 20
+    ranked = sorted(relevant, key=lambda e: bias_module.event_weight(e), reverse=True)[:top_n]
 
     now = datetime.now(tz)
+    scheduled_preview: list[tuple[datetime, str, str]] = []
     for event in ranked:
         event_time = event["datetime_et"].astimezone(tz)
         alert_specs = [
@@ -88,5 +88,24 @@ def schedule_events() -> BackgroundScheduler:
                 args=[event, alert_type, minutes],
                 replace_existing=True,
             )
+            label = f"{alert_type} ({minutes}m)" if alert_type == "pre" else alert_type
+            scheduled_preview.append((alert_time, event.get("event", "Unknown event"), label))
+
+    total_jobs = len(scheduled_preview)
+    LOGGER.info(
+        "Scheduler startup: provider=%s fetched=%d relevant=%d selected=%d jobs=%d",
+        provider,
+        len(events),
+        len(relevant),
+        len(ranked),
+        total_jobs,
+    )
+    for run_time, event_name, alert_type in sorted(scheduled_preview, key=lambda x: x[0])[:5]:
+        LOGGER.info(
+            "Next job: %s ET | %s | %s",
+            run_time.strftime("%Y-%m-%d %H:%M"),
+            event_name,
+            alert_type,
+        )
 
     return scheduler
