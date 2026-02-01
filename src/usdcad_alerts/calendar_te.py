@@ -57,9 +57,11 @@ def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
     today_utc = datetime.now(timezone.utc).date()
     end_date = today_utc + timedelta(days=days_ahead)
 
+    # TradingEconomics country filter accepts a pipe-delimited list.
+    # requests handles URL encoding, so "United States|Canada" is sent safely.
     params = {
         "c": api_key,
-        "country": "United States,Canada",
+        "country": "United States|Canada",
         "d1": today_utc.isoformat(),
         "d2": end_date.isoformat(),
         "format": "json",
@@ -101,6 +103,9 @@ def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
         for item in data:
             if not isinstance(item, dict):
                 continue
+            country = str(item.get("Country") or "")
+            if country not in {"United States", "Canada"}:
+                continue
             date_value = item.get("Date") or item.get("date")
             if not date_value:
                 continue
@@ -117,7 +122,7 @@ def fetch_events_us_ca(days_ahead: int = 14) -> list[dict]:
 
             events.append(
                 {
-                    "country": str(item.get("Country") or ""),
+                    "country": country,
                     "category": str(item.get("Category") or ""),
                     "event": str(item.get("Event") or ""),
                     "importance": importance,

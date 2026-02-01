@@ -1,7 +1,4 @@
-from datetime import datetime
 from zoneinfo import ZoneInfo
-
-import pytest
 
 from usdcad_alerts import calendar_te
 
@@ -34,11 +31,25 @@ def test_fetch_events_us_ca_parses_events(monkeypatch):
             "Importance": "2",
             "Date": "2026-02-02T08:00:00",
         },
+        {
+            "Country": "Mexico",
+            "Category": "GDP",
+            "Event": "GDP Annual Growth Rate",
+            "Importance": 2,
+            "Date": "2026-02-01T12:00:00Z",
+        },
+        {
+            "Country": "Sweden",
+            "Category": "CPI",
+            "Event": "Inflation Rate YoY",
+            "Importance": 3,
+            "Date": "2026-02-03T09:00:00+00:00",
+        },
     ]
 
     def fake_get(url, params, timeout):
         assert url == calendar_te.TE_CALENDAR_URL
-        assert params["country"] == "United States,Canada"
+        assert params["country"] == "United States|Canada"
         assert params["format"] == "json"
         return DummyResponse(payload=fixture)
 
@@ -48,6 +59,7 @@ def test_fetch_events_us_ca_parses_events(monkeypatch):
     events = calendar_te.fetch_events_us_ca(days_ahead=1)
 
     assert len(events) == 2
+    assert {event["country"] for event in events} == {"United States", "Canada"}
     for event in events:
         assert event["source"] == "tradingeconomics"
         assert isinstance(event["importance"], int)
