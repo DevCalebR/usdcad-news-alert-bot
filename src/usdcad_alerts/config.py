@@ -27,6 +27,8 @@ OANDA_STALE_MINUTES = os.getenv("OANDA_STALE_MINUTES", "10")
 DAILY_HEALTH_SUMMARY_ENABLED = os.getenv("DAILY_HEALTH_SUMMARY_ENABLED", "1")
 DAILY_HEALTH_SUMMARY_TIME_ET = os.getenv("DAILY_HEALTH_SUMMARY_TIME_ET", "18:30")
 CALENDAR_INCLUDE_SOURCE_IN_ALERTS = os.getenv("CALENDAR_INCLUDE_SOURCE_IN_ALERTS", "0")
+CALENDAR_SNAPSHOT_PATH = os.getenv("CALENDAR_SNAPSHOT_PATH", ".state/calendar_snapshot.json")
+CALENDAR_SNAPSHOT_MAX_AGE_MINUTES = os.getenv("CALENDAR_SNAPSHOT_MAX_AGE_MINUTES", "1440")
 MACRO_CONTEXT_ENABLED = os.getenv("MACRO_CONTEXT_ENABLED", "0")
 MACRO_REFRESH_MINUTES = os.getenv("MACRO_REFRESH_MINUTES", "360")
 MACRO_CACHE_DIR = os.getenv("MACRO_CACHE_DIR", ".cache/macro")
@@ -80,6 +82,8 @@ class Settings:
     daily_health_summary_enabled: bool
     daily_health_summary_time_et: str
     calendar_include_source_in_alerts: bool
+    calendar_snapshot_path: str
+    calendar_snapshot_max_age_minutes: int
     macro_context_enabled: bool
     macro_refresh_minutes: int
     macro_cache_dir: str
@@ -116,6 +120,8 @@ def get_settings() -> Settings:
         daily_health_summary_enabled=_parse_bool_int(DAILY_HEALTH_SUMMARY_ENABLED, True),
         daily_health_summary_time_et=str(DAILY_HEALTH_SUMMARY_TIME_ET).strip() or "18:30",
         calendar_include_source_in_alerts=_parse_bool_int(CALENDAR_INCLUDE_SOURCE_IN_ALERTS, False),
+        calendar_snapshot_path=str(CALENDAR_SNAPSHOT_PATH).strip() or ".state/calendar_snapshot.json",
+        calendar_snapshot_max_age_minutes=max(1, _parse_int(CALENDAR_SNAPSHOT_MAX_AGE_MINUTES, 1440)),
         macro_context_enabled=_parse_bool_int(MACRO_CONTEXT_ENABLED, False),
         macro_refresh_minutes=max(5, _parse_int(MACRO_REFRESH_MINUTES, 360)),
         macro_cache_dir=str(MACRO_CACHE_DIR).strip() or ".cache/macro",
@@ -220,6 +226,14 @@ def get_daily_health_summary_time_et() -> str:
 
 def get_calendar_include_source_in_alerts() -> bool:
     return get_settings().calendar_include_source_in_alerts
+
+
+def get_calendar_snapshot_path() -> str:
+    return get_settings().calendar_snapshot_path
+
+
+def get_calendar_snapshot_max_age_minutes() -> int:
+    return get_settings().calendar_snapshot_max_age_minutes
 
 
 def get_macro_context_enabled() -> bool:

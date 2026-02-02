@@ -78,3 +78,20 @@ def test_list_events_prints_stale_cache_calendar_source(monkeypatch, capsys):
     out = capsys.readouterr().out.strip().splitlines()
 
     assert out[0] == "Calendar source: cache (stale) age=90m"
+
+
+def test_list_events_prints_snapshot_calendar_source(monkeypatch, capsys):
+    _setup_common(monkeypatch)
+    monkeypatch.setattr(
+        cli.calendar_ff,
+        "fetch_events_usdcad_ff_with_meta",
+        lambda days_ahead=14: (
+            [_event()],
+            {"calendar_source": "snapshot", "calendar_source_age_minutes": 45},
+        ),
+    )
+
+    cli.list_events()
+    out = capsys.readouterr().out.strip().splitlines()
+
+    assert out[0] == "Calendar source: snapshot age=45m"

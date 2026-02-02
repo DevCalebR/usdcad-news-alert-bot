@@ -1,3 +1,5 @@
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -19,7 +21,15 @@ def test_fetch_events_usdcad_ff_parses_and_filters(monkeypatch):
     monkeypatch.setattr(
         calendar_ff,
         "_fetch_calendar_html_with_meta",
-        lambda: (html, {"calendar_source": "live", "calendar_source_age_minutes": 0}),
+        lambda: (
+            html,
+            {
+                "calendar_source": "live",
+                "calendar_source_age_minutes": 0,
+                "cache_stale": False,
+                "live_fetch_ok": True,
+            },
+        ),
     )
 
     events = calendar_ff.fetch_events_usdcad_ff(days_ahead=36500)
@@ -30,3 +40,114 @@ def test_fetch_events_usdcad_ff_parses_and_filters(monkeypatch):
     assert all(e["datetime_et"].tzinfo == ZoneInfo("America/New_York") for e in events)
     assert all(e["importance"] in {1, 2, 3} for e in events)
     assert {e["importance"] for e in events} == {1, 2, 3}
+
+
+def test_snapshot_written_after_successful_parse(monkeypatch, tmp_path):
+    fixture_path = Path("tests/fixtures/forexfactory_calendar_sample.html")
+    html = fixture_path.read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        calendar_ff,
+        "_fetch_calendar_html_with_meta",
+        lambda: (
+            html,
+            {
+                "calendar_source": "live",
+                "calendar_source_age_minutes": 0,
+                "cache_stale": False,
+                "live_fetch_ok": True,
+            },
+        ),
+    )
+
+    events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=36500)
+
+    assert events
+    snapshot_path = tmp_path / ".state" / "calendar_snapshot.json"
+    assert snapshot_path.exists()
+    payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert payload["source"] == "forexfactory_live"
+    assert payload["events"]
+    assert isinstance(payload["events"][0]["datetime_et"], str)
+    assert meta["calendar_source"] == "live"
+
+
+def test_snapshot_fallback_used_when_live_fails_and_cache_missing(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    now = datetime.now(timezone.utc)
+    snapshot_path = tmp_path / ".state" / "calendar_snapshot.json"
+    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot_path.write_text(
+        json.dumps(
+            {
+                "generated_at": now.isoformat(),
+                "source": "forexfactory_live",
+                "events": [
+                    {
+                        "country": "United States",
+                        "category": "",
+                        "event": "Test Event",
+                        "importance": 3,
+                        "datetime_et": now.astimezone(ZoneInfo("America/New_York")).isoformat(),
+                        "forecast": 1.0,
+                        "previous": 0.9,
+                        "actual": None,
+                        "source": "forexfactory",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(calendar_ff.config, "get_calendar_snapshot_max_age_minutes", lambda: 1440)
+    monkeypatch.setattr(
+        calendar_ff,
+        "_fetch_calendar_html_with_meta",
+        lambda: ("", {"calendar_source": "unavailable", "calendar_source_age_minutes": None, "live_fetch_ok": False}),
+    )
+
+    events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=1)
+
+    assert events
+    assert meta["calendar_source"] == "snapshot"
+    assert meta["calendar_source_age_minutes"] is not None
+
+
+def test_snapshot_too_old_returns_unavailable(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    old_time = datetime.now(timezone.utc) - timedelta(minutes=2000)
+    snapshot_path = tmp_path / ".state" / "calendar_snapshot.json"
+    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot_path.write_text(
+        json.dumps(
+            {
+                "generated_at": old_time.isoformat(),
+                "source": "forexfactory_live",
+                "events": [
+                    {
+                        "country": "United States",
+                        "category": "",
+                        "event": "Old Event",
+                        "importance": 3,
+                        "datetime_et": old_time.astimezone(ZoneInfo("America/New_York")).isoformat(),
+                        "forecast": 1.0,
+                        "previous": 0.9,
+                        "actual": None,
+                        "source": "forexfactory",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(calendar_ff.config, "get_calendar_snapshot_max_age_minutes", lambda: 60)
+    monkeypatch.setattr(
+        calendar_ff,
+        "_fetch_calendar_html_with_meta",
+        lambda: ("", {"calendar_source": "unavailable", "calendar_source_age_minutes": None, "live_fetch_ok": False}),
+    )
+
+    events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=1)
+
+    assert events == []
+    assert meta["calendar_source"] == "unavailable"

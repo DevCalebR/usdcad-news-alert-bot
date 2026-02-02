@@ -40,6 +40,8 @@ def format_calendar_source_line(provider: str, meta: dict | None) -> str:
     provider_name = str(provider or "forexfactory")
     age = (meta or {}).get("calendar_source_age_minutes")
     cache_stale = bool((meta or {}).get("cache_stale"))
+    if source == "snapshot" and age is not None:
+        return f"Calendar source: snapshot age={int(age)}m"
     if source == "cache" and age is not None:
         if cache_stale:
             return f"Calendar source: cache (stale) age={int(age)}m"

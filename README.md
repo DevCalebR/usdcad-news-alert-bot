@@ -40,6 +40,8 @@ OANDA_STALE_MINUTES=10
 DAILY_HEALTH_SUMMARY_ENABLED=1
 DAILY_HEALTH_SUMMARY_TIME_ET=18:30
 CALENDAR_INCLUDE_SOURCE_IN_ALERTS=0
+CALENDAR_SNAPSHOT_PATH=.state/calendar_snapshot.json
+CALENDAR_SNAPSHOT_MAX_AGE_MINUTES=1440
 TIMEZONE=America/New_York
 ```
 
@@ -67,6 +69,8 @@ Notes:
 - `DAILY_HEALTH_SUMMARY_ENABLED=1` enables one concise health summary each day.
 - `DAILY_HEALTH_SUMMARY_TIME_ET` sets summary time in ET (default `18:30`).
 - `CALENDAR_INCLUDE_SOURCE_IN_ALERTS=1` appends calendar source at the bottom of alerts (default off).
+- `CALENDAR_SNAPSHOT_PATH` sets the parsed snapshot fallback path (default `.state/calendar_snapshot.json`).
+- `CALENDAR_SNAPSHOT_MAX_AGE_MINUTES` limits snapshot fallback age (default `1440`).
 - Macro series configuration lives in `config/macro_series.json` (edit series IDs there).
 - If ForexFactory parsing looks broken, the latest raw page is saved to `.state/ff_last.html` for debugging.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.

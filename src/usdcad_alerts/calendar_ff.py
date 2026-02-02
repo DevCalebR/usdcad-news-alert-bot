@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -101,6 +102,7 @@ def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
             "calendar_source": "cache",
             "calendar_source_age_minutes": cache_age,
             "cache_stale": False,
+            "live_fetch_ok": None,
         }
 
     html = _fetch_calendar_html_live()
@@ -109,6 +111,7 @@ def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
             "calendar_source": "live",
             "calendar_source_age_minutes": 0,
             "cache_stale": False,
+            "live_fetch_ok": True,
         }
 
     if CACHE_PATH.exists():
@@ -116,11 +119,13 @@ def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
             "calendar_source": "cache",
             "calendar_source_age_minutes": cache_age,
             "cache_stale": True,
+            "live_fetch_ok": False,
         }
     return "", {
         "calendar_source": "unavailable",
         "calendar_source_age_minutes": None,
         "cache_stale": False,
+        "live_fetch_ok": False,
     }
 
 
@@ -242,72 +247,185 @@ def fetch_events_usdcad_ff(days_ahead: int = 14, health_notifier: Any = None) ->
     return events
 
 
+def _snapshot_path() -> Path:
+    return Path(config.get_calendar_snapshot_path())
+
+
+def _snapshot_max_age_minutes() -> int:
+    return config.get_calendar_snapshot_max_age_minutes()
+
+
+def _snapshot_age_minutes(generated_at: datetime) -> int:
+    now = datetime.now(timezone.utc)
+    return int((now - generated_at).total_seconds() / 60)
+
+
+def _serialize_event(event: dict) -> dict:
+    payload = dict(event)
+    dt = payload.get("datetime_et")
+    if isinstance(dt, datetime):
+        payload["datetime_et"] = dt.isoformat()
+    return payload
+
+
+def _deserialize_event(event: dict) -> dict | None:
+    if not isinstance(event, dict):
+        return None
+    payload = dict(event)
+    raw_dt = payload.get("datetime_et")
+    if raw_dt is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw_dt))
+    except Exception:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ET_TZ)
+    payload["datetime_et"] = parsed
+    return payload
+
+
+def _write_snapshot(events: list[dict], source_label: str) -> None:
+    if not events:
+        return
+    path = _snapshot_path()
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "source": source_label,
+        "events": [_serialize_event(event) for event in events],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception as exc:
+        LOGGER.warning("Failed to write calendar snapshot: %s", exc)
+
+
+def _load_snapshot() -> tuple[list[dict], int | None]:
+    path = _snapshot_path()
+    if not path.exists():
+        return [], None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except Exception:
+        return [], None
+    if not isinstance(payload, dict):
+        return [], None
+    raw_generated = payload.get("generated_at")
+    if not raw_generated:
+        return [], None
+    try:
+        generated_at = datetime.fromisoformat(str(raw_generated))
+    except Exception:
+        return [], None
+    if generated_at.tzinfo is None:
+        generated_at = generated_at.replace(tzinfo=timezone.utc)
+    age_minutes = _snapshot_age_minutes(generated_at)
+    if age_minutes > _snapshot_max_age_minutes():
+        return [], age_minutes
+    raw_events = payload.get("events", []) or []
+    events: list[dict] = []
+    for event in raw_events:
+        parsed = _deserialize_event(event)
+        if parsed is not None:
+            events.append(parsed)
+    return events, age_minutes
+
+
+def _notify_snapshot_fallback(health_notifier: Any, reason: str, age_minutes: int | None) -> None:
+    if health_notifier is None or not config.get_health_alerts_enabled():
+        return
+    age_text = "unknown" if age_minutes is None else f"{age_minutes}m"
+    try:
+        health_notifier.notify_once_per_cooldown(
+            key="calendar_snapshot_fallback",
+            message=f"Using calendar snapshot fallback ({reason}, age={age_text}).",
+            level="WARN",
+        )
+    except Exception as exc:
+        LOGGER.warning("Failed to send snapshot fallback health alert: %s", exc)
+
+
 def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14, health_notifier: Any = None) -> tuple[list[dict], dict]:
     html, source_meta = _fetch_calendar_html_with_meta()
     if not html:
-        return [], {
-            "raw_fetch_ok": False,
-            "raw_row_count": 0,
-            **source_meta,
-        }
+        if source_meta.get("live_fetch_ok") is False:
+            snapshot_events, snapshot_age = _load_snapshot()
+            if snapshot_events:
+                _notify_snapshot_fallback(health_notifier, "live fetch failed, cache missing", snapshot_age)
+                return snapshot_events, {
+                    "raw_fetch_ok": False,
+                    "raw_row_count": 0,
+                    "calendar_source": "snapshot",
+                    "calendar_source_age_minutes": snapshot_age,
+                }
+        return [], {"raw_fetch_ok": False, "raw_row_count": 0, **source_meta}
 
     now_et = datetime.now(ET_TZ)
     end_et = now_et + timedelta(days=days_ahead)
-    soup = BeautifulSoup(html, "lxml")
-    rows = list(_iter_calendar_rows(soup))
+    try:
+        soup = BeautifulSoup(html, "lxml")
+        rows = list(_iter_calendar_rows(soup))
+    except Exception:
+        rows = []
+        soup = None
 
     events: list[dict] = []
     last_date = None
     last_time = None
     impact_counts = {1: 0, 2: 0, 3: 0}
 
-    for row in rows:
-        date_text = _extract_cell_text(row, ".calendar__date")
-        if date_text:
-            parsed_date = _parse_date_text(date_text, now_et)
-            if parsed_date is not None:
-                last_date = parsed_date
-            else:
-                LOGGER.debug("Could not parse ForexFactory date: %s", date_text)
+    parse_failed = False
+    try:
+        for row in rows:
+            date_text = _extract_cell_text(row, ".calendar__date")
+            if date_text:
+                parsed_date = _parse_date_text(date_text, now_et)
+                if parsed_date is not None:
+                    last_date = parsed_date
+                else:
+                    LOGGER.debug("Could not parse ForexFactory date: %s", date_text)
 
-        time_text = _extract_cell_text(row, ".calendar__time")
-        parsed_time = _parse_time_text(time_text) if time_text else None
-        if time_text and parsed_time is None:
-            LOGGER.debug("Skipping row with unsupported time text: %s", time_text)
-            continue
-        if parsed_time is not None:
-            last_time = parsed_time
+            time_text = _extract_cell_text(row, ".calendar__time")
+            parsed_time = _parse_time_text(time_text) if time_text else None
+            if time_text and parsed_time is None:
+                LOGGER.debug("Skipping row with unsupported time text: %s", time_text)
+                continue
+            if parsed_time is not None:
+                last_time = parsed_time
 
-        if last_date is None or last_time is None:
-            continue
+            if last_date is None or last_time is None:
+                continue
 
-        currency = _extract_cell_text(row, ".calendar__currency").upper()
-        if currency not in USD_CAD_COUNTRY_MAP:
-            continue
+            currency = _extract_cell_text(row, ".calendar__currency").upper()
+            if currency not in USD_CAD_COUNTRY_MAP:
+                continue
 
-        event_name = _extract_cell_text(row, ".calendar__event")
-        if not event_name:
-            continue
+            event_name = _extract_cell_text(row, ".calendar__event")
+            if not event_name:
+                continue
 
-        dt_et = datetime.combine(last_date, last_time, tzinfo=ET_TZ)
-        if dt_et < now_et or dt_et > end_et:
-            continue
+            dt_et = datetime.combine(last_date, last_time, tzinfo=ET_TZ)
+            if dt_et < now_et or dt_et > end_et:
+                continue
 
-        importance = _parse_importance(row)
-        impact_counts[importance] += 1
-        events.append(
-            {
-                "country": USD_CAD_COUNTRY_MAP[currency],
-                "category": "",
-                "event": event_name,
-                "importance": importance,
-                "datetime_et": dt_et,
-                "forecast": parse_number(_extract_cell_text(row, ".calendar__forecast")),
-                "previous": parse_number(_extract_cell_text(row, ".calendar__previous")),
-                "actual": parse_number(_extract_cell_text(row, ".calendar__actual")),
-                "source": "forexfactory",
-            }
-        )
+            importance = _parse_importance(row)
+            impact_counts[importance] += 1
+            events.append(
+                {
+                    "country": USD_CAD_COUNTRY_MAP[currency],
+                    "category": "",
+                    "event": event_name,
+                    "importance": importance,
+                    "datetime_et": dt_et,
+                    "forecast": parse_number(_extract_cell_text(row, ".calendar__forecast")),
+                    "previous": parse_number(_extract_cell_text(row, ".calendar__previous")),
+                    "actual": parse_number(_extract_cell_text(row, ".calendar__actual")),
+                    "source": "forexfactory",
+                }
+            )
+    except Exception:
+        parse_failed = True
 
     LOGGER.debug(
         "ForexFactory parsed %d USD/CAD events (low=%d, med=%d, high=%d).",
@@ -320,7 +438,28 @@ def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14, health_notifier: Any 
     if len(events) == 0 and len(rows) > 0:
         _notify_parse_suspect(health_notifier, html)
 
-    return sorted(events, key=lambda item: item["datetime_et"]), {
+    if len(events) == 0 and source_meta.get("live_fetch_ok") is False:
+        snapshot_events, snapshot_age = _load_snapshot()
+        if snapshot_events:
+            reason = "live fetch failed, cache parse empty"
+            if parse_failed:
+                reason = "live fetch failed, cache parse failed"
+            _notify_snapshot_fallback(health_notifier, reason, snapshot_age)
+            return snapshot_events, {
+                "raw_fetch_ok": True,
+                "raw_row_count": len(rows),
+                "calendar_source": "snapshot",
+                "calendar_source_age_minutes": snapshot_age,
+            }
+
+    sorted_events = sorted(events, key=lambda item: item["datetime_et"])
+    if sorted_events:
+        source_label = "forexfactory_cache"
+        if source_meta.get("calendar_source") == "live":
+            source_label = "forexfactory_live"
+        _write_snapshot(sorted_events, source_label)
+
+    return sorted_events, {
         "raw_fetch_ok": True,
         "raw_row_count": len(rows),
         "parsed_events_count": len(events),
