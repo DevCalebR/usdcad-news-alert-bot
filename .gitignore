@@ -11,3 +11,6 @@ build/
 venv/
 .env
 .cache/
+.state/
+bot.out.log
+bot.err.log

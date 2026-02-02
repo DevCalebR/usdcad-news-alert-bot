@@ -21,6 +21,7 @@ class TelegramNotifier:
                 if attempt < len(backoffs):
                     time.sleep(backoffs[attempt])
                     continue
+                print(f"⚠️ USD/CAD Bot Health (WARN) Telegram delivery failed: {exc}")
                 raise RuntimeError(
                     f"Failed to send Telegram alert after {attempt + 1} attempts: {exc}"
                 ) from exc
@@ -30,6 +31,10 @@ class TelegramNotifier:
                 if attempt < len(backoffs):
                     time.sleep(backoffs[attempt])
                     continue
+                print(
+                    "⚠️ USD/CAD Bot Health (WARN) Telegram delivery failed: "
+                    f"HTTP {status}"
+                )
                 raise RuntimeError(
                     f"Failed to send Telegram alert after {attempt + 1} attempts: "
                     f"Telegram API error {status}: {response.text}"

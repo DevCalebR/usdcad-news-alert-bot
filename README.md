@@ -21,6 +21,9 @@ EXCLUDE_SPEECHES=1
 HEARTBEAT_ENABLED=1
 HEARTBEAT_TIMES_ET=09:00,14:00,18:00
 HEARTBEAT_ON_START=0
+HEALTH_ALERTS_ENABLED=1
+HEALTH_COOLDOWN_MINUTES=60
+HEALTH_STATE_PATH=.state/health.json
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
 OANDA_TOKEN=your_oanda_token
@@ -38,6 +41,9 @@ Notes:
 - `HEARTBEAT_ENABLED=1` enables automatic heartbeat status alerts while the bot is running.
 - `HEARTBEAT_TIMES_ET` sets comma-separated daily heartbeat times in ET (default `09:00,14:00,18:00`).
 - `HEARTBEAT_ON_START=1` sends one immediate heartbeat right after scheduler startup (default off).
+- `HEALTH_ALERTS_ENABLED=1` sends health/failure alerts for calendar, scheduler, OANDA, and delivery issues.
+- `HEALTH_COOLDOWN_MINUTES` throttles duplicate health keys (default `60`).
+- `HEALTH_STATE_PATH` stores cooldown state on disk (default `.state/health.json`) so restarts do not spam.
 - Telegram and OANDA are optional; alerts fall back to stdout if Telegram is missing.
 - `OANDA_ENV` can be `practice` or `live`.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.

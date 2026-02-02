@@ -180,20 +180,26 @@ def _iter_calendar_rows(soup: BeautifulSoup):
 
 
 def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
+    events, _ = fetch_events_usdcad_ff_with_meta(days_ahead=days_ahead)
+    return events
+
+
+def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14) -> tuple[list[dict], dict]:
     html = _fetch_calendar_html()
     if not html:
-        return []
+        return [], {"raw_fetch_ok": False, "raw_row_count": 0}
 
     now_et = datetime.now(ET_TZ)
     end_et = now_et + timedelta(days=days_ahead)
     soup = BeautifulSoup(html, "lxml")
+    rows = list(_iter_calendar_rows(soup))
 
     events: list[dict] = []
     last_date = None
     last_time = None
     impact_counts = {1: 0, 2: 0, 3: 0}
 
-    for row in _iter_calendar_rows(soup):
+    for row in rows:
         date_text = _extract_cell_text(row, ".calendar__date")
         if date_text:
             parsed_date = _parse_date_text(date_text, now_et)
@@ -249,4 +255,8 @@ def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
         impact_counts[3],
     )
 
-    return sorted(events, key=lambda item: item["datetime_et"])
+    return sorted(events, key=lambda item: item["datetime_et"]), {
+        "raw_fetch_ok": True,
+        "raw_row_count": len(rows),
+        "parsed_events_count": len(events),
+    }

@@ -27,7 +27,7 @@ class OandaClient:
 
     def fetch_candles(self, instrument: str, granularity: str, count: int) -> list[dict]:
         if not self.enabled:
-            return []
+            raise RuntimeError("OANDA credentials are not configured.")
 
         url = f"{self._base_url}/v3/instruments/{instrument}/candles"
         headers = {"Authorization": f"Bearer {self._token}"}
@@ -37,34 +37,29 @@ class OandaClient:
         for attempt in range(len(backoffs) + 1):
             try:
                 response = requests.get(url, headers=headers, params=params, timeout=15)
-            except requests.RequestException:
+            except requests.RequestException as exc:
                 if attempt < len(backoffs):
                     time.sleep(backoffs[attempt])
                     continue
-                LOGGER.warning("OANDA candle request failed after retries.")
-                return []
+                raise RuntimeError(f"OANDA candle request failed after retries: {exc}") from exc
 
             status = response.status_code
             if status == 429 or status >= 500:
                 if attempt < len(backoffs):
                     time.sleep(backoffs[attempt])
                     continue
-                LOGGER.warning("OANDA candle request failed after retries.")
-                return []
+                raise RuntimeError(f"OANDA candle request failed after retries: HTTP {status}")
             if status < 200 or status >= 300:
-                LOGGER.warning("OANDA candle request failed with HTTP %s.", status)
-                return []
+                raise RuntimeError(f"OANDA candle request failed with HTTP {status}")
 
             try:
                 payload = response.json()
             except ValueError:
-                LOGGER.warning("OANDA candle response was not valid JSON.")
-                return []
+                raise RuntimeError("OANDA candle response was not valid JSON.")
 
             return payload.get("candles", [])
 
-        LOGGER.warning("OANDA candle request failed after retries.")
-        return []
+        raise RuntimeError("OANDA candle request failed after retries.")
 
 
 def _parse_candle(candle: dict) -> dict | None:
@@ -122,9 +117,21 @@ def get_usdcad_context() -> dict:
             "prior_day_high": None,
             "prior_day_low": None,
             "atr_h1_14": None,
+            "error": None,
         }
 
-    candles_raw = client.fetch_candles("USD_CAD", "H1", 120)
+    try:
+        candles_raw = client.fetch_candles("USD_CAD", "H1", 120)
+    except Exception as exc:
+        LOGGER.warning("OANDA context unavailable: %s", exc)
+        return {
+            "enabled": False,
+            "last_close": None,
+            "prior_day_high": None,
+            "prior_day_low": None,
+            "atr_h1_14": None,
+            "error": str(exc),
+        }
     candles = []
     for candle in candles_raw:
         parsed = _parse_candle(candle)
@@ -139,6 +146,7 @@ def get_usdcad_context() -> dict:
             "prior_day_high": None,
             "prior_day_low": None,
             "atr_h1_14": None,
+            "error": "insufficient candles",
         }
 
     last_close = candles[-1]["close"]
@@ -151,4 +159,5 @@ def get_usdcad_context() -> dict:
         "prior_day_high": prior_day_high,
         "prior_day_low": prior_day_low,
         "atr_h1_14": atr,
+        "error": None,
     }

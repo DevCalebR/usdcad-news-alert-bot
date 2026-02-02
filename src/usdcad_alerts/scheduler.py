@@ -9,11 +9,29 @@ from . import calendar_ff
 from . import calendar_te
 from . import config
 from . import formatters
+from .health import HealthNotifier
 from . import oanda
 from .notifiers import build_notifier_from_env
 
 LOGGER = logging.getLogger(__name__)
 _startup_heartbeat_sent = False
+
+
+def _build_health_notifier() -> HealthNotifier:
+    return HealthNotifier(
+        build_notifier_from_env(),
+        state_path=config.get_health_state_path(),
+        cooldown_minutes=config.get_health_cooldown_minutes(),
+    )
+
+
+def _health_notify(health_notifier: HealthNotifier, key: str, message: str, level: str = "ERROR") -> None:
+    if not config.get_health_alerts_enabled():
+        return
+    try:
+        health_notifier.notify_once_per_cooldown(key=key, message=message, level=level)
+    except Exception as exc:
+        LOGGER.warning("Health notification failed: %s", exc)
 
 
 def _is_speech_event(event: dict) -> bool:
@@ -227,7 +245,28 @@ def _mark_conflicts(events: list[dict]) -> None:
 
 
 def _send_alert(event: dict, alert_type: str, minutes: int | None = None) -> None:
-    ctx = oanda.get_usdcad_context()
+    health_notifier = _build_health_notifier()
+    try:
+        ctx = oanda.get_usdcad_context()
+    except Exception as exc:
+        ctx = {
+            "enabled": False,
+            "last_close": None,
+            "prior_day_high": None,
+            "prior_day_low": None,
+            "atr_h1_14": None,
+            "error": str(exc),
+        }
+        _health_notify(health_notifier, "oanda_fetch_failed", f"Exception while fetching OANDA context: {exc}")
+
+    if ctx.get("error"):
+        _health_notify(
+            health_notifier,
+            "oanda_fetch_failed",
+            f"OANDA context unavailable: {ctx.get('error')}",
+            level="WARN",
+        )
+
     bias = bias_module.compute_pre_event_bias(event, ctx)
     if alert_type == "pre":
         message = formatters.format_pre_event_alert(event, ctx, bias, minutes or 0)
@@ -235,10 +274,45 @@ def _send_alert(event: dict, alert_type: str, minutes: int | None = None) -> Non
         message = formatters.format_during_event_alert(event, ctx, bias)
     else:
         message = formatters.format_post_event_alert(event, ctx, bias)
+    if ctx.get("error"):
+        message = f"{message}\nPrice context unavailable"
 
     notifier = build_notifier_from_env()
-    notifier.send(message)
+    try:
+        notifier.send(message)
+    except Exception as exc:
+        _health_notify(
+            health_notifier,
+            "alert_delivery_failed",
+            f"Notifier failed to send alert: {exc}",
+            level="WARN",
+        )
+        LOGGER.warning("Alert delivery failed: %s", exc)
     LOGGER.info(message)
+
+
+def _fetch_events(provider: str, health_notifier: HealthNotifier) -> tuple[list[dict], dict]:
+    if provider == "tradingeconomics":
+        events = calendar_te.fetch_events_us_ca(days_ahead=14)
+        return events, {"raw_fetch_ok": True, "raw_row_count": len(events)}
+
+    events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=14)
+    if meta.get("raw_fetch_ok") and int(meta.get("raw_row_count", 0)) > 0 and len(events) == 0:
+        _health_notify(
+            health_notifier,
+            "calendar_parse_suspect",
+            "ForexFactory fetch returned rows but no parsable USD/CAD events; HTML structure may have changed.",
+            level="WARN",
+        )
+    return events, meta
+
+
+def fetch_events_with_health(provider: str, health_notifier: HealthNotifier) -> tuple[list[dict], dict]:
+    try:
+        return _fetch_events(provider, health_notifier)
+    except Exception as exc:
+        _health_notify(health_notifier, "calendar_fetch_failed", f"Calendar fetch failed: {exc}")
+        return [], {"raw_fetch_ok": False, "raw_row_count": 0}
 
 
 def schedule_events() -> Any:
@@ -247,12 +321,11 @@ def schedule_events() -> Any:
     config.require_calendar_keys()
     tz = ZoneInfo(config.TIMEZONE)
     scheduler = BackgroundScheduler(timezone=tz)
+    health_notifier = _build_health_notifier()
 
     provider = config.get_calendar_provider()
-    if provider == "tradingeconomics":
-        events = calendar_te.fetch_events_us_ca(days_ahead=14)
-    else:
-        events = calendar_ff.fetch_events_usdcad_ff(days_ahead=14)
+    events, _ = fetch_events_with_health(provider, health_notifier)
+
     min_importance = config.get_min_importance()
     max_events = config.get_max_events()
     exclude_speeches = config.get_exclude_speeches()
@@ -262,6 +335,13 @@ def schedule_events() -> Any:
         max_events=max_events,
         exclude_speeches=exclude_speeches,
     )
+    if stats["relevant"] == 0:
+        _health_notify(
+            health_notifier,
+            "calendar_no_events",
+            f"No relevant US/CAD events found from provider {provider}.",
+            level="WARN",
+        )
     _mark_conflicts(ranked)
 
     now = datetime.now(tz)
@@ -301,6 +381,19 @@ def schedule_events() -> Any:
     scheduler._usdcad_selected_events = stats["selected"]
 
     total_jobs = len(scheduler.get_jobs())
+    if stats["selected"] == 0 or total_jobs == 0:
+        _health_notify(
+            health_notifier,
+            "scheduler_no_jobs",
+            f"Scheduler has no actionable jobs (selected={stats['selected']}, jobs={total_jobs}).",
+        )
+    elif total_jobs < 4:
+        _health_notify(
+            health_notifier,
+            "scheduler_low_jobs",
+            f"Scheduler active jobs unexpectedly low: {total_jobs}.",
+            level="WARN",
+        )
     LOGGER.info(
         (
             "Scheduler startup: provider=%s fetched=%d relevant=%d "
