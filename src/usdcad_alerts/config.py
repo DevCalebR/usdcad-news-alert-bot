@@ -12,6 +12,7 @@ MAX_EVENTS = os.getenv("MAX_EVENTS", "12")
 EXCLUDE_SPEECHES = os.getenv("EXCLUDE_SPEECHES", "1")
 HEARTBEAT_ENABLED = os.getenv("HEARTBEAT_ENABLED", "1")
 HEARTBEAT_TIMES_ET = os.getenv("HEARTBEAT_TIMES_ET", "09:00,14:00,18:00")
+HEARTBEAT_ON_START = os.getenv("HEARTBEAT_ON_START", "0")
 
 
 def _parse_int(value: str, default: int) -> int:
@@ -39,6 +40,7 @@ class Settings:
     exclude_speeches: bool
     heartbeat_enabled: bool
     heartbeat_times_et: str
+    heartbeat_on_start: bool
     telegram_token: str | None
     telegram_chat_id: str | None
     oanda_token: str | None
@@ -56,6 +58,7 @@ def get_settings() -> Settings:
         exclude_speeches=_parse_bool_int(EXCLUDE_SPEECHES, True),
         heartbeat_enabled=_parse_bool_int(HEARTBEAT_ENABLED, True),
         heartbeat_times_et=str(HEARTBEAT_TIMES_ET).strip() or "09:00,14:00,18:00",
+        heartbeat_on_start=_parse_bool_int(HEARTBEAT_ON_START, False),
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID"),
         oanda_token=os.getenv("OANDA_TOKEN"),
@@ -96,6 +99,10 @@ def get_heartbeat_enabled() -> bool:
 
 def get_heartbeat_times_et() -> str:
     return get_settings().heartbeat_times_et
+
+
+def get_heartbeat_on_start() -> bool:
+    return get_settings().heartbeat_on_start
 
 
 def oanda_enabled() -> bool:

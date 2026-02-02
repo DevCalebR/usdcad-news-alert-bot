@@ -20,6 +20,7 @@ MAX_EVENTS=12
 EXCLUDE_SPEECHES=1
 HEARTBEAT_ENABLED=1
 HEARTBEAT_TIMES_ET=09:00,14:00,18:00
+HEARTBEAT_ON_START=0
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
 OANDA_TOKEN=your_oanda_token
@@ -36,6 +37,7 @@ Notes:
 - `EXCLUDE_SPEECHES=1` removes speech-only events like "FOMC Member ... Speaks" (default enabled).
 - `HEARTBEAT_ENABLED=1` enables automatic heartbeat status alerts while the bot is running.
 - `HEARTBEAT_TIMES_ET` sets comma-separated daily heartbeat times in ET (default `09:00,14:00,18:00`).
+- `HEARTBEAT_ON_START=1` sends one immediate heartbeat right after scheduler startup (default off).
 - Telegram and OANDA are optional; alerts fall back to stdout if Telegram is missing.
 - `OANDA_ENV` can be `practice` or `live`.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.

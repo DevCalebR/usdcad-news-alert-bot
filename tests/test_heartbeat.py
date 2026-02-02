@@ -23,6 +23,14 @@ class FakeScheduler:
         return list(self.jobs)
 
 
+class FakeNotifier:
+    def __init__(self):
+        self.messages = []
+
+    def send(self, text: str) -> None:
+        self.messages.append(text)
+
+
 def test_schedule_heartbeat_jobs_creates_three_unique_deterministic_ids():
     sched = FakeScheduler()
     ids = scheduler.schedule_heartbeat_jobs(
@@ -64,3 +72,38 @@ def test_heartbeat_message_includes_required_fields():
     assert "Next alert: 2026-02-02 09:15 ET | CPI y/y | pre" in message
     assert "Heartbeat time: 14:00 ET" in message
     assert "Now: 2026-02-02 14:00:00 ET" in message
+
+
+def test_startup_heartbeat_enabled_sends_once(monkeypatch):
+    notifier = FakeNotifier()
+    sched = FakeScheduler()
+    sched._usdcad_provider = "forexfactory"
+    sched._usdcad_selected_events = 4
+    scheduler._startup_heartbeat_sent = False
+
+    monkeypatch.setattr(scheduler.config, "get_heartbeat_on_start", lambda: True)
+    monkeypatch.setattr(scheduler, "build_notifier_from_env", lambda: notifier)
+
+    first = scheduler.send_startup_heartbeat_if_enabled(sched)
+    second = scheduler.send_startup_heartbeat_if_enabled(sched)
+
+    assert first is True
+    assert second is False
+    assert len(notifier.messages) == 1
+    assert "Trigger: startup" in notifier.messages[0]
+
+
+def test_startup_heartbeat_disabled_sends_none(monkeypatch):
+    notifier = FakeNotifier()
+    sched = FakeScheduler()
+    sched._usdcad_provider = "forexfactory"
+    sched._usdcad_selected_events = 4
+    scheduler._startup_heartbeat_sent = False
+
+    monkeypatch.setattr(scheduler.config, "get_heartbeat_on_start", lambda: False)
+    monkeypatch.setattr(scheduler, "build_notifier_from_env", lambda: notifier)
+
+    sent = scheduler.send_startup_heartbeat_if_enabled(sched)
+
+    assert sent is False
+    assert notifier.messages == []

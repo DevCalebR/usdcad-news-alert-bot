@@ -13,6 +13,7 @@ from . import oanda
 from .notifiers import build_notifier_from_env
 
 LOGGER = logging.getLogger(__name__)
+_startup_heartbeat_sent = False
 
 
 def _is_speech_event(event: dict) -> bool:
@@ -111,6 +112,7 @@ def format_heartbeat_message(
     next_alert: tuple[str, str, str] | None,
     heartbeat_time_label: str,
     now_et: datetime,
+    trigger: str | None = None,
 ) -> str:
     lines = [
         "USD/CAD News Bot Heartbeat ✅",
@@ -130,6 +132,8 @@ def format_heartbeat_message(
             f"Now: {now_et.strftime('%Y-%m-%d %H:%M:%S ET')}",
         ]
     )
+    if trigger:
+        lines.append(f"Trigger: {trigger}")
     return "\n".join(lines)
 
 
@@ -154,6 +158,33 @@ def _send_heartbeat(
     notifier = build_notifier_from_env()
     notifier.send(message)
     LOGGER.info(message)
+
+
+def send_startup_heartbeat_if_enabled(scheduler: Any) -> bool:
+    global _startup_heartbeat_sent
+    if _startup_heartbeat_sent or not config.get_heartbeat_on_start():
+        return False
+
+    tz = ZoneInfo(config.TIMEZONE)
+    now_et = datetime.now(tz)
+    provider = str(getattr(scheduler, "_usdcad_provider", "unknown"))
+    selected_events = int(getattr(scheduler, "_usdcad_selected_events", 0))
+    job_count = len(scheduler.get_jobs())
+    next_alert = _next_alert_details(scheduler, tz)
+    message = format_heartbeat_message(
+        provider=provider,
+        selected_events=selected_events,
+        job_count=job_count,
+        next_alert=next_alert,
+        heartbeat_time_label=now_et.strftime("%H:%M"),
+        now_et=now_et,
+        trigger="startup",
+    )
+    notifier = build_notifier_from_env()
+    notifier.send(message)
+    LOGGER.info(message)
+    _startup_heartbeat_sent = True
+    return True
 
 
 def schedule_heartbeat_jobs(
@@ -265,6 +296,9 @@ def schedule_events() -> Any:
             selected_events=stats["selected"],
             heartbeat_times_et=config.get_heartbeat_times_et(),
         )
+
+    scheduler._usdcad_provider = provider
+    scheduler._usdcad_selected_events = stats["selected"]
 
     total_jobs = len(scheduler.get_jobs())
     LOGGER.info(

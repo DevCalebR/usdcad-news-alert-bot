@@ -39,6 +39,7 @@ def run() -> None:
     config.require_calendar_keys()
     sched = scheduler_module.schedule_events()
     sched.start()
+    scheduler_module.send_startup_heartbeat_if_enabled(sched)
     try:
         while True:
             time.sleep(1)
