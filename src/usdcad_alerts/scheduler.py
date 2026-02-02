@@ -114,7 +114,12 @@ def _next_alert_details(scheduler: Any, tz: ZoneInfo) -> tuple[str, str, str] | 
         alert_type = "unknown"
         if len(args) >= 2 and isinstance(args[0], dict):
             event_name = str(args[0].get("event", event_name))
-            alert_type = str(args[1])
+            base_type = str(args[1])
+            minutes = args[2] if len(args) >= 3 else None
+            if base_type == "pre" and minutes is not None:
+                alert_type = f"pre ({minutes}m)"
+            else:
+                alert_type = base_type
         upcoming.append((run_time.astimezone(tz), event_name, alert_type))
     if not upcoming:
         return None
@@ -130,6 +135,7 @@ def format_heartbeat_message(
     next_alert: tuple[str, str, str] | None,
     heartbeat_time_label: str,
     now_et: datetime,
+    heartbeat_schedule_et: str | None = None,
     trigger: str | None = None,
 ) -> str:
     lines = [
@@ -144,12 +150,13 @@ def format_heartbeat_message(
     else:
         when_text, event_name, alert_type = next_alert
         lines.append(f"Next alert: {when_text} ET | {event_name} | {alert_type}")
-    lines.extend(
-        [
-            f"Heartbeat time: {heartbeat_time_label} ET",
-            f"Now: {now_et.strftime('%Y-%m-%d %H:%M:%S ET')}",
-        ]
-    )
+    if trigger == "startup":
+        schedule_text = heartbeat_schedule_et or config.get_heartbeat_times_et()
+        normalized = ", ".join(part.strip() for part in schedule_text.split(",") if part.strip())
+        lines.append(f"Heartbeat schedule: {normalized} ET")
+    else:
+        lines.append(f"Heartbeat time: {heartbeat_time_label} ET")
+    lines.append(f"Now: {now_et.strftime('%Y-%m-%d %H:%M:%S ET')}")
     if trigger:
         lines.append(f"Trigger: {trigger}")
     return "\n".join(lines)
@@ -196,6 +203,7 @@ def send_startup_heartbeat_if_enabled(scheduler: Any) -> bool:
         next_alert=next_alert,
         heartbeat_time_label=now_et.strftime("%H:%M"),
         now_et=now_et,
+        heartbeat_schedule_et=config.get_heartbeat_times_et(),
         trigger="startup",
     )
     notifier = build_notifier_from_env()
