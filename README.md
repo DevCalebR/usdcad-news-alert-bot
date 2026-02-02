@@ -29,6 +29,13 @@ TELEGRAM_CHAT_ID=your_chat_id
 OANDA_TOKEN=your_oanda_token
 OANDA_ACCOUNT_ID=your_oanda_account_id
 OANDA_ENV=practice
+ATR_TIMEFRAME=M15
+ATR_PERIODS=96
+ATR_MULT_EXTENDED=1.5
+SPREAD_MAX_PIPS=2.5
+NO_TRADE_IF_OVERLAP_MIN=30
+NO_TRADE_IMPORTANCE_MIN=3
+PLAN_MODE=conditional
 TIMEZONE=America/New_York
 ```
 
@@ -46,6 +53,12 @@ Notes:
 - `HEALTH_STATE_PATH` stores cooldown state on disk (default `.state/health.json`) so restarts do not spam.
 - Telegram and OANDA are optional; alerts fall back to stdout if Telegram is missing.
 - `OANDA_ENV` can be `practice` or `live`.
+- `ATR_TIMEFRAME` and `ATR_PERIODS` control ATR context used in no-trade checks.
+- `ATR_MULT_EXTENDED` defines when price is already extended vs ATR (default `1.5`).
+- `SPREAD_MAX_PIPS` blocks trade plans when spread is too wide (default `2.5`).
+- `NO_TRADE_IF_OVERLAP_MIN` sets overlap window for nearby high-impact events (default `30`).
+- `NO_TRADE_IMPORTANCE_MIN` keeps trade suggestions for high-importance releases only (default `3`).
+- `PLAN_MODE=conditional` outputs two-sided conditional plans (`bias_only` for lighter output).
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.
 
 ## Telegram setup (BotFather + chat ID)

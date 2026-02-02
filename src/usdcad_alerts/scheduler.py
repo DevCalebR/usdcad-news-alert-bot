@@ -11,10 +11,12 @@ from . import config
 from . import formatters
 from .health import HealthNotifier
 from . import oanda
+from . import rules
 from .notifiers import build_notifier_from_env
 
 LOGGER = logging.getLogger(__name__)
 _startup_heartbeat_sent = False
+_reaction_anchor: dict[str, float] = {}
 
 
 def _build_health_notifier() -> HealthNotifier:
@@ -252,7 +254,16 @@ def _mark_conflicts(events: list[dict]) -> None:
                 event["conflict"] = True
 
 
-def _send_alert(event: dict, alert_type: str, minutes: int | None = None) -> None:
+def _reaction_key(event: dict) -> str:
+    return f"{event.get('event','')}|{event.get('country','')}|{event.get('datetime_et')}"
+
+
+def _send_alert(
+    event: dict,
+    alert_type: str,
+    minutes: int | None = None,
+    neighbor_events: list[dict] | None = None,
+) -> None:
     health_notifier = _build_health_notifier()
     try:
         ctx = oanda.get_usdcad_context()
@@ -276,14 +287,26 @@ def _send_alert(event: dict, alert_type: str, minutes: int | None = None) -> Non
         )
 
     bias = bias_module.compute_pre_event_bias(event, ctx)
+    tradeability = rules.evaluate_tradeability(event, ctx, neighbor_events or [])
+    if not tradeability.get("tradeable"):
+        bias["bias"] = "NO-TRADE"
     if alert_type == "pre":
-        message = formatters.format_pre_event_alert(event, ctx, bias, minutes or 0)
+        message = formatters.format_pre_event_alert(
+            event, ctx, bias, minutes or 0, tradeability
+        )
     elif alert_type == "during":
-        message = formatters.format_during_event_alert(event, ctx, bias)
+        message = formatters.format_during_event_alert(event, ctx, bias, tradeability)
+        if ctx.get("available"):
+            _reaction_anchor[_reaction_key(event)] = float(ctx.get("current_price", 0.0))
     else:
-        message = formatters.format_post_event_alert(event, ctx, bias)
-    if ctx.get("error"):
-        message = f"{message}\nPrice context unavailable"
+        reaction_pips = None
+        if ctx.get("available"):
+            anchor = _reaction_anchor.get(_reaction_key(event))
+            if anchor is not None:
+                reaction_pips = (float(ctx.get("current_price", 0.0)) - anchor) / 0.0001
+        message = formatters.format_post_event_alert(
+            event, ctx, bias, tradeability, reaction_pips=reaction_pips
+        )
 
     notifier = build_notifier_from_env()
     try:
@@ -371,7 +394,7 @@ def schedule_events() -> Any:
                 id=job_id,
                 trigger="date",
                 run_date=alert_time,
-                args=[event, alert_type, minutes],
+                args=[event, alert_type, minutes, ranked],
                 replace_existing=True,
             )
             label = f"{alert_type} ({minutes}m)" if alert_type == "pre" else alert_type

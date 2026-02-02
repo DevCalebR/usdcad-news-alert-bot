@@ -16,6 +16,13 @@ HEARTBEAT_ON_START = os.getenv("HEARTBEAT_ON_START", "0")
 HEALTH_ALERTS_ENABLED = os.getenv("HEALTH_ALERTS_ENABLED", "1")
 HEALTH_COOLDOWN_MINUTES = os.getenv("HEALTH_COOLDOWN_MINUTES", "60")
 HEALTH_STATE_PATH = os.getenv("HEALTH_STATE_PATH", ".state/health.json")
+ATR_TIMEFRAME = os.getenv("ATR_TIMEFRAME", "M15")
+ATR_PERIODS = os.getenv("ATR_PERIODS", "96")
+ATR_MULT_EXTENDED = os.getenv("ATR_MULT_EXTENDED", "1.5")
+SPREAD_MAX_PIPS = os.getenv("SPREAD_MAX_PIPS", "2.5")
+NO_TRADE_IF_OVERLAP_MIN = os.getenv("NO_TRADE_IF_OVERLAP_MIN", "30")
+NO_TRADE_IMPORTANCE_MIN = os.getenv("NO_TRADE_IMPORTANCE_MIN", "3")
+PLAN_MODE = os.getenv("PLAN_MODE", "conditional").strip().lower()
 
 
 def _parse_int(value: str, default: int) -> int:
@@ -34,6 +41,13 @@ def _parse_bool_int(value: str, default: bool) -> bool:
     return default
 
 
+def _parse_float(value: str, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     te_api_key: str | None
@@ -47,6 +61,13 @@ class Settings:
     health_alerts_enabled: bool
     health_cooldown_minutes: int
     health_state_path: str
+    atr_timeframe: str
+    atr_periods: int
+    atr_mult_extended: float
+    spread_max_pips: float
+    no_trade_if_overlap_min: int
+    no_trade_importance_min: int
+    plan_mode: str
     telegram_token: str | None
     telegram_chat_id: str | None
     oanda_token: str | None
@@ -68,6 +89,13 @@ def get_settings() -> Settings:
         health_alerts_enabled=_parse_bool_int(HEALTH_ALERTS_ENABLED, True),
         health_cooldown_minutes=max(1, _parse_int(HEALTH_COOLDOWN_MINUTES, 60)),
         health_state_path=str(HEALTH_STATE_PATH).strip() or ".state/health.json",
+        atr_timeframe=(str(ATR_TIMEFRAME).strip().upper() or "M15"),
+        atr_periods=max(14, _parse_int(ATR_PERIODS, 96)),
+        atr_mult_extended=max(0.5, _parse_float(ATR_MULT_EXTENDED, 1.5)),
+        spread_max_pips=max(0.1, _parse_float(SPREAD_MAX_PIPS, 2.5)),
+        no_trade_if_overlap_min=max(1, _parse_int(NO_TRADE_IF_OVERLAP_MIN, 30)),
+        no_trade_importance_min=max(1, _parse_int(NO_TRADE_IMPORTANCE_MIN, 3)),
+        plan_mode="conditional" if PLAN_MODE not in {"conditional", "bias_only"} else PLAN_MODE,
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID"),
         oanda_token=os.getenv("OANDA_TOKEN"),
@@ -124,6 +152,34 @@ def get_health_cooldown_minutes() -> int:
 
 def get_health_state_path() -> str:
     return get_settings().health_state_path
+
+
+def get_atr_timeframe() -> str:
+    return get_settings().atr_timeframe
+
+
+def get_atr_periods() -> int:
+    return get_settings().atr_periods
+
+
+def get_atr_mult_extended() -> float:
+    return get_settings().atr_mult_extended
+
+
+def get_spread_max_pips() -> float:
+    return get_settings().spread_max_pips
+
+
+def get_no_trade_if_overlap_min() -> int:
+    return get_settings().no_trade_if_overlap_min
+
+
+def get_no_trade_importance_min() -> int:
+    return get_settings().no_trade_importance_min
+
+
+def get_plan_mode() -> str:
+    return get_settings().plan_mode
 
 
 def oanda_enabled() -> bool:

@@ -1,12 +1,14 @@
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import requests
 
 from . import config
 
 LOGGER = logging.getLogger(__name__)
+PIP_SIZE = 0.0001
+INSTRUMENT = "USD_CAD"
 
 
 class OandaClient:
@@ -25,15 +27,13 @@ class OandaClient:
     def enabled(self) -> bool:
         return bool(self._token and self._account_id)
 
-    def fetch_candles(self, instrument: str, granularity: str, count: int) -> list[dict]:
+    def _request(self, path: str, *, params: dict | None = None) -> dict:
         if not self.enabled:
             raise RuntimeError("OANDA credentials are not configured.")
 
-        url = f"{self._base_url}/v3/instruments/{instrument}/candles"
+        url = f"{self._base_url}{path}"
         headers = {"Authorization": f"Bearer {self._token}"}
-        params = {"granularity": granularity, "count": count, "price": "M"}
         backoffs = [0.5, 1.0, 2.0]
-
         for attempt in range(len(backoffs) + 1):
             try:
                 response = requests.get(url, headers=headers, params=params, timeout=15)
@@ -41,25 +41,40 @@ class OandaClient:
                 if attempt < len(backoffs):
                     time.sleep(backoffs[attempt])
                     continue
-                raise RuntimeError(f"OANDA candle request failed after retries: {exc}") from exc
+                raise RuntimeError(f"OANDA request failed after retries: {exc}") from exc
 
             status = response.status_code
             if status == 429 or status >= 500:
                 if attempt < len(backoffs):
                     time.sleep(backoffs[attempt])
                     continue
-                raise RuntimeError(f"OANDA candle request failed after retries: HTTP {status}")
+                raise RuntimeError(f"OANDA request failed after retries: HTTP {status}")
             if status < 200 or status >= 300:
-                raise RuntimeError(f"OANDA candle request failed with HTTP {status}")
+                raise RuntimeError(f"OANDA request failed with HTTP {status}")
 
             try:
-                payload = response.json()
-            except ValueError:
-                raise RuntimeError("OANDA candle response was not valid JSON.")
+                return response.json()
+            except ValueError as exc:
+                raise RuntimeError("OANDA response was not valid JSON.") from exc
 
-            return payload.get("candles", [])
+        raise RuntimeError("OANDA request failed after retries.")
 
-        raise RuntimeError("OANDA candle request failed after retries.")
+    def fetch_candles(self, instrument: str, granularity: str, count: int) -> list[dict]:
+        payload = self._request(
+            f"/v3/instruments/{instrument}/candles",
+            params={"granularity": granularity, "count": count, "price": "MBA"},
+        )
+        return payload.get("candles", [])
+
+    def fetch_pricing(self, instrument: str) -> dict:
+        payload = self._request(
+            f"/v3/accounts/{self._account_id}/pricing",
+            params={"instruments": instrument},
+        )
+        prices = payload.get("prices", [])
+        if not prices:
+            raise RuntimeError("OANDA pricing payload missing prices.")
+        return prices[0]
 
 
 def _parse_candle(candle: dict) -> dict | None:
@@ -84,80 +99,115 @@ def _true_range(current: dict, previous_close: float) -> float:
     return max(high - low, abs(high - previous_close), abs(low - previous_close))
 
 
-def _atr(candles: list[dict], period: int = 14) -> float:
-    if len(candles) <= period:
+def _atr_pips(candles: list[dict], periods: int) -> float:
+    if len(candles) <= periods:
         return 0.0
     trs = []
-    for idx in range(-period, 0):
+    for idx in range(-periods, 0):
         current = candles[idx]
         prev_close = candles[idx - 1]["close"]
         trs.append(_true_range(current, prev_close))
-    return sum(trs) / len(trs)
+    return (sum(trs) / len(trs)) / PIP_SIZE
 
 
-def _prior_day_high_low(candles: list[dict]) -> tuple[float | None, float | None]:
-    if len(candles) < 48:
-        return None, None
-    latest_time = candles[-1]["time"]
-    cutoff = latest_time - timedelta(hours=24)
-    prior = [c for c in candles if cutoff - timedelta(hours=24) <= c["time"] < cutoff]
-    if not prior:
-        return None, None
-    highs = [c["high"] for c in prior]
-    lows = [c["low"] for c in prior]
-    return max(highs), min(lows)
+def _mean_price(levels: list[dict], key: str) -> float:
+    return sum(float(item[key]) for item in levels) / max(1, len(levels))
+
+
+def _spread_pips(pricing: dict) -> float:
+    bids = pricing.get("bids") or []
+    asks = pricing.get("asks") or []
+    if not bids or not asks:
+        raise RuntimeError("OANDA pricing payload missing bid/ask.")
+    bid = _mean_price(bids, "price")
+    ask = _mean_price(asks, "price")
+    return (ask - bid) / PIP_SIZE
+
+
+def _mid_from_pricing(pricing: dict) -> float:
+    bids = pricing.get("bids") or []
+    asks = pricing.get("asks") or []
+    if not bids or not asks:
+        raise RuntimeError("OANDA pricing payload missing bid/ask.")
+    bid = _mean_price(bids, "price")
+    ask = _mean_price(asks, "price")
+    return (bid + ask) / 2
 
 
 def get_usdcad_context() -> dict:
     client = OandaClient()
     if not client.enabled:
         return {
+            "available": False,
             "enabled": False,
-            "last_close": None,
-            "prior_day_high": None,
-            "prior_day_low": None,
-            "atr_h1_14": None,
-            "error": None,
+            "reason": "credentials not configured",
+            "error": "credentials not configured",
         }
 
+    granularity = config.get_atr_timeframe()
+    periods = config.get_atr_periods()
+    count = max(periods + 5, periods)
+
     try:
-        candles_raw = client.fetch_candles("USD_CAD", "H1", 120)
+        pricing = client.fetch_pricing(INSTRUMENT)
+        candles_raw = client.fetch_candles(INSTRUMENT, granularity, count)
     except Exception as exc:
         LOGGER.warning("OANDA context unavailable: %s", exc)
         return {
+            "available": False,
             "enabled": False,
-            "last_close": None,
-            "prior_day_high": None,
-            "prior_day_low": None,
-            "atr_h1_14": None,
+            "reason": str(exc),
             "error": str(exc),
         }
+
     candles = []
     for candle in candles_raw:
         parsed = _parse_candle(candle)
         if parsed:
             candles.append(parsed)
 
-    if len(candles) < 2:
-        LOGGER.warning("OANDA context unavailable (insufficient candles).")
+    if len(candles) < periods + 1:
         return {
+            "available": False,
             "enabled": False,
-            "last_close": None,
-            "prior_day_high": None,
-            "prior_day_low": None,
-            "atr_h1_14": None,
+            "reason": "insufficient candles",
             "error": "insufficient candles",
         }
 
+    try:
+        current_price = _mid_from_pricing(pricing)
+        spread_pips = _spread_pips(pricing)
+    except Exception as exc:
+        return {
+            "available": False,
+            "enabled": False,
+            "reason": str(exc),
+            "error": str(exc),
+        }
+
+    atr_pips = _atr_pips(candles, periods=periods)
+    session_open = candles[0]["open"]
     last_close = candles[-1]["close"]
-    prior_day_high, prior_day_low = _prior_day_high_low(candles)
-    atr = _atr(candles, period=14)
+    session_range_pips = (max(c["high"] for c in candles) - min(c["low"] for c in candles)) / PIP_SIZE
+    move_since_session_open_pips = (current_price - session_open) / PIP_SIZE
+    move_since_last_close_pips = (current_price - last_close) / PIP_SIZE
+    extension_ratio = abs(move_since_session_open_pips) / atr_pips if atr_pips > 0 else 0.0
 
     return {
+        "available": True,
         "enabled": True,
-        "last_close": last_close,
-        "prior_day_high": prior_day_high,
-        "prior_day_low": prior_day_low,
-        "atr_h1_14": atr,
+        "reason": None,
         "error": None,
+        "instrument": INSTRUMENT,
+        "current_price": current_price,
+        "last_close": last_close,
+        "session_open": session_open,
+        "session_range_pips": session_range_pips,
+        "move_since_session_open_pips": move_since_session_open_pips,
+        "move_since_last_close_pips": move_since_last_close_pips,
+        "atr_pips": atr_pips,
+        "extension_ratio": extension_ratio,
+        "spread_pips": spread_pips,
+        "granularity": granularity,
+        "atr_periods": periods,
     }
