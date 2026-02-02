@@ -67,6 +67,7 @@ Notes:
 - `DAILY_HEALTH_SUMMARY_ENABLED=1` enables one concise health summary each day.
 - `DAILY_HEALTH_SUMMARY_TIME_ET` sets summary time in ET (default `18:30`).
 - `CALENDAR_INCLUDE_SOURCE_IN_ALERTS=1` appends calendar source at the bottom of alerts (default off).
+- Macro series configuration lives in `config/macro_series.json` (edit series IDs there).
 - If ForexFactory parsing looks broken, the latest raw page is saved to `.state/ff_last.html` for debugging.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.
 - Calendar source banners show `cache (stale)` when a stale cached page is used after a failed live fetch.

@@ -1,0 +1,11 @@
+{
+  "fred": {
+    "us_policy_proxy": "FEDFUNDS",
+    "us_inflation_proxy": "CPIAUCSL",
+    "ca_inflation_proxy": "CPALTT01CAM661S",
+    "oil": "DCOILWTICO"
+  },
+  "boc": {
+    "ca_policy_proxy": "V80691335"
+  }
+}
