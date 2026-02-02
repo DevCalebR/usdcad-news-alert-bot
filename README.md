@@ -39,6 +39,7 @@ PLAN_MODE=conditional
 OANDA_STALE_MINUTES=10
 DAILY_HEALTH_SUMMARY_ENABLED=1
 DAILY_HEALTH_SUMMARY_TIME_ET=18:30
+CALENDAR_INCLUDE_SOURCE_IN_ALERTS=0
 TIMEZONE=America/New_York
 ```
 
@@ -65,8 +66,10 @@ Notes:
 - `OANDA_STALE_MINUTES` warns when latest OANDA candle is older than this threshold (default `10`).
 - `DAILY_HEALTH_SUMMARY_ENABLED=1` enables one concise health summary each day.
 - `DAILY_HEALTH_SUMMARY_TIME_ET` sets summary time in ET (default `18:30`).
+- `CALENDAR_INCLUDE_SOURCE_IN_ALERTS=1` appends calendar source at the bottom of alerts (default off).
 - If ForexFactory parsing looks broken, the latest raw page is saved to `.state/ff_last.html` for debugging.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.
+- Calendar source banners show `cache (stale)` when a stale cached page is used after a failed live fetch.
 
 ## Telegram setup (BotFather + chat ID)
 1) In Telegram, talk to `@BotFather` and create a bot with `/newbot`.

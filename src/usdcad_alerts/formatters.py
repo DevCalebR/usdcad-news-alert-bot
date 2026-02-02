@@ -35,6 +35,26 @@ def format_event_line(event: dict, weight: float) -> str:
     )
 
 
+def format_calendar_source_line(provider: str, meta: dict | None) -> str:
+    source = str((meta or {}).get("calendar_source") or "unavailable")
+    provider_name = str(provider or "forexfactory")
+    age = (meta or {}).get("calendar_source_age_minutes")
+    cache_stale = bool((meta or {}).get("cache_stale"))
+    if source == "cache" and age is not None:
+        if cache_stale:
+            return f"Calendar source: cache (stale) age={int(age)}m"
+        return f"Calendar source: cache ({provider_name}) age={int(age)}m"
+    return f"Calendar source: {source} ({provider_name})"
+
+
+def _append_calendar_source_if_enabled(lines: list[str], event: dict) -> None:
+    if not config.get_calendar_include_source_in_alerts():
+        return
+    source_line = event.get("calendar_source_line")
+    if source_line:
+        lines.append(str(source_line))
+
+
 def _conditional_plan(event: dict) -> list[str]:
     is_us = str(event.get("country", "")).lower().startswith("united states")
     buy_if_upside = "BUY USD/CAD" if is_us else "SELL USD/CAD"
@@ -59,7 +79,33 @@ def _plan_lines(event: dict, tradeability: dict) -> list[str]:
     return _conditional_plan(event)
 
 
-def format_pre_event_alert(event: dict, ctx: dict, bias: dict, minutes: int, tradeability: dict) -> str:
+def _macro_lines(macro: dict | None) -> list[str]:
+    if not macro or not macro.get("enabled"):
+        return []
+    drivers = macro.get("drivers") or {}
+    if not drivers:
+        return []
+    lines = [
+        "",
+        f"Macro bias: {macro.get('action', 'NEUTRAL')} | Macro conf: {macro.get('confidence', 0.0):.2f}",
+    ]
+    top_drivers = macro.get("top_drivers") or []
+    if top_drivers:
+        lines.append(f"Macro drivers: {', '.join(top_drivers)}")
+    warnings = macro.get("warnings") or []
+    if warnings:
+        lines.append(f"Macro warnings: {'; '.join(warnings)}")
+    return lines
+
+
+def format_pre_event_alert(
+    event: dict,
+    ctx: dict,
+    bias: dict,
+    minutes: int,
+    tradeability: dict,
+    macro: dict | None = None,
+) -> str:
     lines = [
         f"USD/CAD ALERT (T-{minutes}m)",
         f"Event: {event['event']} ({event['country']})",
@@ -71,10 +117,18 @@ def format_pre_event_alert(event: dict, ctx: dict, bias: dict, minutes: int, tra
     ]
     lines.extend(_market_context_lines(ctx))
     lines.extend(_plan_lines(event, tradeability))
+    lines.extend(_macro_lines(macro))
+    _append_calendar_source_if_enabled(lines, event)
     return "\n".join(lines)
 
 
-def format_during_event_alert(event: dict, ctx: dict, bias: dict, tradeability: dict) -> str:
+def format_during_event_alert(
+    event: dict,
+    ctx: dict,
+    bias: dict,
+    tradeability: dict,
+    macro: dict | None = None,
+) -> str:
     lines = [
         "USD/CAD ALERT (NOW)",
         f"Event: {event['event']} ({event['country']})",
@@ -85,6 +139,8 @@ def format_during_event_alert(event: dict, ctx: dict, bias: dict, tradeability: 
     ]
     lines.extend(_market_context_lines(ctx))
     lines.extend(_plan_lines(event, tradeability))
+    lines.extend(_macro_lines(macro))
+    _append_calendar_source_if_enabled(lines, event)
     return "\n".join(lines)
 
 
@@ -94,6 +150,7 @@ def format_post_event_alert(
     bias: dict,
     tradeability: dict,
     reaction_pips: float | None = None,
+    macro: dict | None = None,
 ) -> str:
     lines = [
         "USD/CAD ALERT (POST +10m)",
@@ -108,4 +165,6 @@ def format_post_event_alert(
         direction = "up" if reaction_pips > 0 else "down" if reaction_pips < 0 else "flat"
         lines.append(f"Reaction check: USD/CAD {direction} {reaction_pips:.1f} pips since T0.")
     lines.extend(_plan_lines(event, tradeability))
+    lines.extend(_macro_lines(macro))
+    _append_calendar_source_if_enabled(lines, event)
     return "\n".join(lines)

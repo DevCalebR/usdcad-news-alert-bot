@@ -16,8 +16,10 @@ def list_events() -> None:
     provider = config.get_calendar_provider()
     if provider == "tradingeconomics":
         events = calendar_te.fetch_events_us_ca(days_ahead=14)
+        meta = {"calendar_source": "live", "calendar_source_age_minutes": 0}
     else:
-        events = calendar_ff.fetch_events_usdcad_ff(days_ahead=14)
+        events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=14)
+    print(formatters.format_calendar_source_line(provider, meta))
     selected, _ = scheduler_module.apply_event_filters(
         events,
         min_importance=config.get_min_importance(),

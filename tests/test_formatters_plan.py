@@ -46,3 +46,16 @@ def test_non_tradeable_or_unavailable_context_forces_no_trade(monkeypatch):
     assert "Plan: NO-TRADE" in message
     assert "Price context unavailable" in message
     assert "Market context: unavailable" in message
+
+
+def test_calendar_source_not_included_by_default():
+    event = _event()
+    event["calendar_source_line"] = "Calendar source: live (forexfactory)"
+    message = formatters.format_pre_event_alert(
+        event,
+        {"available": True, "current_price": 1.35, "spread_pips": 1.1, "atr_pips": 9.5, "extension_ratio": 0.8},
+        _bias(),
+        60,
+        {"tradeable": True, "reasons": []},
+    )
+    assert "Calendar source:" not in message

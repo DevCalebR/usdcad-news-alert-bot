@@ -63,7 +63,11 @@ def test_calendar_parse_suspect_triggers_when_html_has_rows_but_no_usdcad(tmp_pa
     """
     health = DummyHealthNotifier()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(calendar_ff, "_fetch_calendar_html", lambda: html)
+    monkeypatch.setattr(
+        calendar_ff,
+        "_fetch_calendar_html_with_meta",
+        lambda: (html, {"calendar_source": "live", "calendar_source_age_minutes": 0}),
+    )
     events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(health_notifier=health)
     assert events == []
     assert meta["raw_fetch_ok"] is True
@@ -123,6 +127,7 @@ def test_daily_health_summary_job_scheduled_when_enabled(monkeypatch):
         sched,
         provider="forexfactory",
         selected_events=5,
+        calendar_source_line="Calendar source: live (forexfactory)",
     )
     assert job_id == "daily-health-summary"
     assert len(sched.jobs) == 1

@@ -26,6 +26,11 @@ PLAN_MODE = os.getenv("PLAN_MODE", "conditional").strip().lower()
 OANDA_STALE_MINUTES = os.getenv("OANDA_STALE_MINUTES", "10")
 DAILY_HEALTH_SUMMARY_ENABLED = os.getenv("DAILY_HEALTH_SUMMARY_ENABLED", "1")
 DAILY_HEALTH_SUMMARY_TIME_ET = os.getenv("DAILY_HEALTH_SUMMARY_TIME_ET", "18:30")
+CALENDAR_INCLUDE_SOURCE_IN_ALERTS = os.getenv("CALENDAR_INCLUDE_SOURCE_IN_ALERTS", "0")
+MACRO_CONTEXT_ENABLED = os.getenv("MACRO_CONTEXT_ENABLED", "0")
+MACRO_REFRESH_MINUTES = os.getenv("MACRO_REFRESH_MINUTES", "360")
+MACRO_CACHE_DIR = os.getenv("MACRO_CACHE_DIR", ".cache/macro")
+FRED_API_KEY = os.getenv("FRED_API_KEY")
 
 
 def _parse_int(value: str, default: int) -> int:
@@ -74,6 +79,11 @@ class Settings:
     oanda_stale_minutes: int
     daily_health_summary_enabled: bool
     daily_health_summary_time_et: str
+    calendar_include_source_in_alerts: bool
+    macro_context_enabled: bool
+    macro_refresh_minutes: int
+    macro_cache_dir: str
+    fred_api_key: str | None
     telegram_token: str | None
     telegram_chat_id: str | None
     oanda_token: str | None
@@ -105,6 +115,11 @@ def get_settings() -> Settings:
         oanda_stale_minutes=max(1, _parse_int(OANDA_STALE_MINUTES, 10)),
         daily_health_summary_enabled=_parse_bool_int(DAILY_HEALTH_SUMMARY_ENABLED, True),
         daily_health_summary_time_et=str(DAILY_HEALTH_SUMMARY_TIME_ET).strip() or "18:30",
+        calendar_include_source_in_alerts=_parse_bool_int(CALENDAR_INCLUDE_SOURCE_IN_ALERTS, False),
+        macro_context_enabled=_parse_bool_int(MACRO_CONTEXT_ENABLED, False),
+        macro_refresh_minutes=max(5, _parse_int(MACRO_REFRESH_MINUTES, 360)),
+        macro_cache_dir=str(MACRO_CACHE_DIR).strip() or ".cache/macro",
+        fred_api_key=FRED_API_KEY,
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID"),
         oanda_token=os.getenv("OANDA_TOKEN"),
@@ -201,6 +216,26 @@ def get_daily_health_summary_enabled() -> bool:
 
 def get_daily_health_summary_time_et() -> str:
     return get_settings().daily_health_summary_time_et
+
+
+def get_calendar_include_source_in_alerts() -> bool:
+    return get_settings().calendar_include_source_in_alerts
+
+
+def get_macro_context_enabled() -> bool:
+    return get_settings().macro_context_enabled
+
+
+def get_macro_refresh_minutes() -> int:
+    return get_settings().macro_refresh_minutes
+
+
+def get_macro_cache_dir() -> str:
+    return get_settings().macro_cache_dir
+
+
+def get_fred_api_key() -> str | None:
+    return get_settings().fred_api_key
 
 
 def oanda_enabled() -> bool:

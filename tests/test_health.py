@@ -65,3 +65,32 @@ def test_calendar_fetch_exception_triggers_one_health_alert_per_cooldown(tmp_pat
     assert events2 == []
     assert len(notifier.messages) == 1
     assert "calendar_fetch_failed" in notifier.messages[0]
+
+
+def test_daily_health_summary_includes_calendar_source_line(monkeypatch):
+    messages = []
+
+    class DummyNotifier:
+        def send(self, text: str) -> None:
+            messages.append(text)
+
+    class DummyHealthNotifier:
+        def recent_counts_by_key(self, hours: int = 24):
+            return {}
+
+    class DummyScheduler:
+        def get_jobs(self):
+            return []
+
+    monkeypatch.setattr(scheduler, "_build_health_notifier", lambda: DummyHealthNotifier())
+    monkeypatch.setattr(scheduler, "build_notifier_from_env", lambda: DummyNotifier())
+
+    scheduler._send_daily_health_summary(
+        DummyScheduler(),
+        "forexfactory",
+        3,
+        "Calendar source: cache (stale) age=12m",
+    )
+
+    assert messages
+    assert "Calendar source: cache (stale) age=12m" in messages[0]

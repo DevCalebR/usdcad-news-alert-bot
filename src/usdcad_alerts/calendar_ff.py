@@ -49,10 +49,14 @@ def _cache_is_fresh(path: Path, ttl_seconds: int) -> bool:
     return age < ttl_seconds
 
 
-def _fetch_calendar_html() -> str:
-    if _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS):
-        return CACHE_PATH.read_text(encoding="utf-8")
+def _cache_age_minutes(path: Path) -> int | None:
+    if not path.exists():
+        return None
+    age_seconds = max(0, int(time.time() - path.stat().st_mtime))
+    return max(0, age_seconds // 60)
 
+
+def _fetch_calendar_html_live() -> str:
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -88,6 +92,36 @@ def _fetch_calendar_html() -> str:
 
     LOGGER.warning("ForexFactory request failed after retries.")
     return ""
+
+
+def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
+    cache_age = _cache_age_minutes(CACHE_PATH)
+    if _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS):
+        return CACHE_PATH.read_text(encoding="utf-8"), {
+            "calendar_source": "cache",
+            "calendar_source_age_minutes": cache_age,
+            "cache_stale": False,
+        }
+
+    html = _fetch_calendar_html_live()
+    if html:
+        return html, {
+            "calendar_source": "live",
+            "calendar_source_age_minutes": 0,
+            "cache_stale": False,
+        }
+
+    if CACHE_PATH.exists():
+        return CACHE_PATH.read_text(encoding="utf-8"), {
+            "calendar_source": "cache",
+            "calendar_source_age_minutes": cache_age,
+            "cache_stale": True,
+        }
+    return "", {
+        "calendar_source": "unavailable",
+        "calendar_source_age_minutes": None,
+        "cache_stale": False,
+    }
 
 
 def _extract_cell_text(row, selector: str) -> str:
@@ -209,9 +243,13 @@ def fetch_events_usdcad_ff(days_ahead: int = 14, health_notifier: Any = None) ->
 
 
 def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14, health_notifier: Any = None) -> tuple[list[dict], dict]:
-    html = _fetch_calendar_html()
+    html, source_meta = _fetch_calendar_html_with_meta()
     if not html:
-        return [], {"raw_fetch_ok": False, "raw_row_count": 0}
+        return [], {
+            "raw_fetch_ok": False,
+            "raw_row_count": 0,
+            **source_meta,
+        }
 
     now_et = datetime.now(ET_TZ)
     end_et = now_et + timedelta(days=days_ahead)
@@ -286,4 +324,5 @@ def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14, health_notifier: Any 
         "raw_fetch_ok": True,
         "raw_row_count": len(rows),
         "parsed_events_count": len(events),
+        **source_meta,
     }

@@ -9,6 +9,8 @@ from . import calendar_ff
 from . import calendar_te
 from . import config
 from . import formatters
+from .context import macro as macro_context
+from .signals import macro_bias
 from .health import HealthNotifier
 from . import oanda
 from . import rules
@@ -290,12 +292,39 @@ def _send_alert(
     tradeability = rules.evaluate_tradeability(event, ctx, neighbor_events or [])
     if not tradeability.get("tradeable"):
         bias["bias"] = "NO-TRADE"
+
+    macro_payload = None
+    if config.get_macro_context_enabled():
+        try:
+            macro_ctx = macro_context.compute_macro_context(health_notifier)
+            if macro_ctx.get("enabled") and macro_ctx.get("drivers"):
+                macro_score = macro_bias.score_macro(
+                    macro_ctx.get("drivers", {}),
+                    macro_ctx.get("warnings", []),
+                )
+                macro_payload = {
+                    "enabled": True,
+                    "drivers": macro_ctx.get("drivers", {}),
+                    "action": macro_score.get("action"),
+                    "confidence": macro_score.get("confidence", 0.0),
+                    "top_drivers": macro_score.get("top_drivers", []),
+                    "warnings": macro_score.get("warnings", []),
+                }
+        except Exception as exc:
+            _health_notify(
+                health_notifier,
+                "macro_fetch_failed",
+                f"Macro context failed: {exc}",
+                level="WARN",
+            )
     if alert_type == "pre":
         message = formatters.format_pre_event_alert(
-            event, ctx, bias, minutes or 0, tradeability
+            event, ctx, bias, minutes or 0, tradeability, macro=macro_payload
         )
     elif alert_type == "during":
-        message = formatters.format_during_event_alert(event, ctx, bias, tradeability)
+        message = formatters.format_during_event_alert(
+            event, ctx, bias, tradeability, macro=macro_payload
+        )
         if ctx.get("available"):
             _reaction_anchor[_reaction_key(event)] = float(ctx.get("current_price", 0.0))
     else:
@@ -305,7 +334,12 @@ def _send_alert(
             if anchor is not None:
                 reaction_pips = (float(ctx.get("current_price", 0.0)) - anchor) / 0.0001
         message = formatters.format_post_event_alert(
-            event, ctx, bias, tradeability, reaction_pips=reaction_pips
+            event,
+            ctx,
+            bias,
+            tradeability,
+            reaction_pips=reaction_pips,
+            macro=macro_payload,
         )
 
     notifier = build_notifier_from_env()
@@ -325,7 +359,12 @@ def _send_alert(
 def _fetch_events(provider: str, health_notifier: HealthNotifier) -> tuple[list[dict], dict]:
     if provider == "tradingeconomics":
         events = calendar_te.fetch_events_us_ca(days_ahead=14)
-        return events, {"raw_fetch_ok": True, "raw_row_count": len(events)}
+        return events, {
+            "raw_fetch_ok": True,
+            "raw_row_count": len(events),
+            "calendar_source": "live",
+            "calendar_source_age_minutes": 0,
+        }
 
     events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(
         days_ahead=14,
@@ -339,7 +378,12 @@ def fetch_events_with_health(provider: str, health_notifier: HealthNotifier) -> 
         return _fetch_events(provider, health_notifier)
     except Exception as exc:
         _health_notify(health_notifier, "calendar_fetch_failed", f"Calendar fetch failed: {exc}")
-        return [], {"raw_fetch_ok": False, "raw_row_count": 0}
+        return [], {
+            "raw_fetch_ok": False,
+            "raw_row_count": 0,
+            "calendar_source": "unavailable",
+            "calendar_source_age_minutes": None,
+        }
 
 
 def _daily_summary_job_id() -> str:
@@ -359,7 +403,9 @@ def _parse_daily_summary_time(value: str) -> tuple[int, int]:
     return 18, 30
 
 
-def _send_daily_health_summary(scheduler: Any, provider: str, selected_events: int) -> None:
+def _send_daily_health_summary(
+    scheduler: Any, provider: str, selected_events: int, calendar_source_line: str
+) -> None:
     tz = ZoneInfo(config.TIMEZONE)
     health_notifier = _build_health_notifier()
     counts = health_notifier.recent_counts_by_key(hours=24)
@@ -377,6 +423,7 @@ def _send_daily_health_summary(scheduler: Any, provider: str, selected_events: i
     msg = (
         "⚠️ USD/CAD Bot Health Daily Summary\n"
         f"Provider: {provider}\n"
+        f"{calendar_source_line}\n"
         f"Events scheduled: {selected_events}\n"
         f"Jobs active: {len(scheduler.get_jobs())}\n"
         f"Last 24h health alerts: {counts_text}\n"
@@ -390,7 +437,7 @@ def _send_daily_health_summary(scheduler: Any, provider: str, selected_events: i
 
 
 def schedule_daily_health_summary(
-    scheduler: Any, *, provider: str, selected_events: int
+    scheduler: Any, *, provider: str, selected_events: int, calendar_source_line: str
 ) -> str | None:
     if not config.get_daily_health_summary_enabled():
         return None
@@ -402,7 +449,7 @@ def schedule_daily_health_summary(
         trigger="cron",
         hour=hour,
         minute=minute,
-        args=[scheduler, provider, selected_events],
+        args=[scheduler, provider, selected_events, calendar_source_line],
         replace_existing=True,
     )
     LOGGER.info("Scheduled daily health summary at %02d:%02d ET", hour, minute)
@@ -445,7 +492,7 @@ def schedule_events() -> Any:
     health_notifier = _build_health_notifier()
 
     provider = config.get_calendar_provider()
-    events, _ = fetch_events_with_health(provider, health_notifier)
+    events, meta = fetch_events_with_health(provider, health_notifier)
 
     min_importance = config.get_min_importance()
     max_events = config.get_max_events()
@@ -456,6 +503,9 @@ def schedule_events() -> Any:
         max_events=max_events,
         exclude_speeches=exclude_speeches,
     )
+    calendar_source_line = formatters.format_calendar_source_line(provider, meta)
+    for event in ranked:
+        event["calendar_source_line"] = calendar_source_line
     if stats["relevant"] == 0:
         _health_notify(
             health_notifier,
@@ -508,6 +558,7 @@ def schedule_events() -> Any:
         scheduler,
         provider=provider,
         selected_events=stats["selected"],
+        calendar_source_line=calendar_source_line,
     )
 
     scheduler._usdcad_provider = provider

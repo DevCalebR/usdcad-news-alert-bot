@@ -16,7 +16,11 @@ def test_parse_number_variants():
 def test_fetch_events_usdcad_ff_parses_and_filters(monkeypatch):
     fixture_path = Path("tests/fixtures/forexfactory_calendar_sample.html")
     html = fixture_path.read_text(encoding="utf-8")
-    monkeypatch.setattr(calendar_ff, "_fetch_calendar_html", lambda: html)
+    monkeypatch.setattr(
+        calendar_ff,
+        "_fetch_calendar_html_with_meta",
+        lambda: (html, {"calendar_source": "live", "calendar_source_age_minutes": 0}),
+    )
 
     events = calendar_ff.fetch_events_usdcad_ff(days_ahead=36500)
 
