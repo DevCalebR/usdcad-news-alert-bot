@@ -52,6 +52,135 @@ def _event_id(event: dict, alert_time: datetime, alert_type: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
+def _heartbeat_job_id(time_label: str) -> str:
+    return f"heartbeat-{time_label.replace(':', '')}"
+
+
+def parse_heartbeat_times_et(value: str) -> list[str]:
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for raw in str(value or "").split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        try:
+            hour_str, minute_str = token.split(":", 1)
+            hour = int(hour_str)
+            minute = int(minute_str)
+        except (ValueError, TypeError):
+            LOGGER.warning("Skipping invalid heartbeat time token: %s", token)
+            continue
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            LOGGER.warning("Skipping out-of-range heartbeat time token: %s", token)
+            continue
+        normalized = f"{hour:02d}:{minute:02d}"
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        parsed.append(normalized)
+    return parsed
+
+
+def _next_alert_details(scheduler: Any, tz: ZoneInfo) -> tuple[str, str, str] | None:
+    upcoming: list[tuple[datetime, str, str]] = []
+    for job in scheduler.get_jobs():
+        job_id = getattr(job, "id", "")
+        if str(job_id).startswith("heartbeat-"):
+            continue
+        run_time = getattr(job, "next_run_time", None)
+        if run_time is None:
+            continue
+        args = list(getattr(job, "args", []) or [])
+        event_name = "Unknown event"
+        alert_type = "unknown"
+        if len(args) >= 2 and isinstance(args[0], dict):
+            event_name = str(args[0].get("event", event_name))
+            alert_type = str(args[1])
+        upcoming.append((run_time.astimezone(tz), event_name, alert_type))
+    if not upcoming:
+        return None
+    run_time, event_name, alert_type = sorted(upcoming, key=lambda item: item[0])[0]
+    return run_time.strftime("%Y-%m-%d %H:%M"), event_name, alert_type
+
+
+def format_heartbeat_message(
+    *,
+    provider: str,
+    selected_events: int,
+    job_count: int,
+    next_alert: tuple[str, str, str] | None,
+    heartbeat_time_label: str,
+    now_et: datetime,
+) -> str:
+    lines = [
+        "USD/CAD News Bot Heartbeat ✅",
+        "Status: RUNNING",
+        f"Provider: {provider}",
+        f"Events scheduled: {selected_events}",
+        f"Jobs active: {job_count}",
+    ]
+    if next_alert is None:
+        lines.append("Next alert: none scheduled")
+    else:
+        when_text, event_name, alert_type = next_alert
+        lines.append(f"Next alert: {when_text} ET | {event_name} | {alert_type}")
+    lines.extend(
+        [
+            f"Heartbeat time: {heartbeat_time_label} ET",
+            f"Now: {now_et.strftime('%Y-%m-%d %H:%M:%S ET')}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _send_heartbeat(
+    scheduler: Any,
+    provider: str,
+    selected_events: int,
+    heartbeat_time_label: str,
+) -> None:
+    tz = ZoneInfo(config.TIMEZONE)
+    now_et = datetime.now(tz)
+    job_count = len(scheduler.get_jobs())
+    next_alert = _next_alert_details(scheduler, tz)
+    message = format_heartbeat_message(
+        provider=provider,
+        selected_events=selected_events,
+        job_count=job_count,
+        next_alert=next_alert,
+        heartbeat_time_label=heartbeat_time_label,
+        now_et=now_et,
+    )
+    notifier = build_notifier_from_env()
+    notifier.send(message)
+    LOGGER.info(message)
+
+
+def schedule_heartbeat_jobs(
+    scheduler: Any,
+    *,
+    provider: str,
+    selected_events: int,
+    heartbeat_times_et: str,
+) -> list[str]:
+    job_ids: list[str] = []
+    for time_label in parse_heartbeat_times_et(heartbeat_times_et):
+        hour, minute = map(int, time_label.split(":"))
+        job_id = _heartbeat_job_id(time_label)
+        scheduler.add_job(
+            _send_heartbeat,
+            id=job_id,
+            trigger="cron",
+            hour=hour,
+            minute=minute,
+            args=[scheduler, provider, selected_events, time_label],
+            replace_existing=True,
+        )
+        LOGGER.info("Scheduled heartbeat at %s ET", time_label)
+        job_ids.append(job_id)
+    return job_ids
+
+
 def _mark_conflicts(events: list[dict]) -> None:
     by_time: dict[datetime, list[dict]] = {}
     for event in events:
@@ -129,7 +258,15 @@ def schedule_events() -> Any:
             label = f"{alert_type} ({minutes}m)" if alert_type == "pre" else alert_type
             scheduled_preview.append((alert_time, event.get("event", "Unknown event"), label))
 
-    total_jobs = len(scheduled_preview)
+    if config.get_heartbeat_enabled():
+        schedule_heartbeat_jobs(
+            scheduler,
+            provider=provider,
+            selected_events=stats["selected"],
+            heartbeat_times_et=config.get_heartbeat_times_et(),
+        )
+
+    total_jobs = len(scheduler.get_jobs())
     LOGGER.info(
         (
             "Scheduler startup: provider=%s fetched=%d relevant=%d "
