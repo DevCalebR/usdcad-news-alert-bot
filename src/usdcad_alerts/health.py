@@ -26,17 +26,35 @@ class HealthNotifier:
 
     def _load_state(self) -> dict:
         if not self._state_path.exists():
-            return {"last_sent": {}}
+            return {"last_sent": {}, "history": []}
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
-                return {"last_sent": {}}
+                return {"last_sent": {}, "history": []}
             last_sent = raw.get("last_sent", {})
+            history = raw.get("history", [])
             if not isinstance(last_sent, dict):
-                return {"last_sent": {}}
-            return {"last_sent": {str(k): str(v) for k, v in last_sent.items()}}
+                last_sent = {}
+            if not isinstance(history, list):
+                history = []
+            safe_history = []
+            for item in history:
+                if not isinstance(item, dict):
+                    continue
+                safe_history.append(
+                    {
+                        "key": str(item.get("key", "")),
+                        "level": str(item.get("level", "ERROR")),
+                        "message": str(item.get("message", "")),
+                        "timestamp": str(item.get("timestamp", "")),
+                    }
+                )
+            return {
+                "last_sent": {str(k): str(v) for k, v in last_sent.items()},
+                "history": safe_history[-200:],
+            }
         except Exception:
-            return {"last_sent": {}}
+            return {"last_sent": {}, "history": []}
 
     def _save_state(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,8 +93,34 @@ class HealthNotifier:
             return False
 
         self._state.setdefault("last_sent", {})[key] = now.isoformat()
+        history = self._state.setdefault("history", [])
+        history.append(
+            {
+                "key": key,
+                "level": level,
+                "message": message,
+                "timestamp": now.isoformat(),
+            }
+        )
+        self._state["history"] = history[-200:]
         try:
             self._save_state()
         except Exception:
             pass
         return True
+
+    def recent_counts_by_key(self, hours: int = 24) -> dict[str, int]:
+        cutoff = datetime.now(ET_TZ) - timedelta(hours=hours)
+        counts: dict[str, int] = {}
+        for item in self._state.get("history", []):
+            try:
+                ts = datetime.fromisoformat(str(item.get("timestamp", "")))
+            except Exception:
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=ET_TZ)
+            if ts.astimezone(ET_TZ) < cutoff:
+                continue
+            key = str(item.get("key", "unknown"))
+            counts[key] = counts.get(key, 0) + 1
+        return counts

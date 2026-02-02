@@ -36,6 +36,9 @@ SPREAD_MAX_PIPS=2.5
 NO_TRADE_IF_OVERLAP_MIN=30
 NO_TRADE_IMPORTANCE_MIN=3
 PLAN_MODE=conditional
+OANDA_STALE_MINUTES=10
+DAILY_HEALTH_SUMMARY_ENABLED=1
+DAILY_HEALTH_SUMMARY_TIME_ET=18:30
 TIMEZONE=America/New_York
 ```
 
@@ -59,6 +62,10 @@ Notes:
 - `NO_TRADE_IF_OVERLAP_MIN` sets overlap window for nearby high-impact events (default `30`).
 - `NO_TRADE_IMPORTANCE_MIN` keeps trade suggestions for high-importance releases only (default `3`).
 - `PLAN_MODE=conditional` outputs two-sided conditional plans (`bias_only` for lighter output).
+- `OANDA_STALE_MINUTES` warns when latest OANDA candle is older than this threshold (default `10`).
+- `DAILY_HEALTH_SUMMARY_ENABLED=1` enables one concise health summary each day.
+- `DAILY_HEALTH_SUMMARY_TIME_ET` sets summary time in ET (default `18:30`).
+- If ForexFactory parsing looks broken, the latest raw page is saved to `.state/ff_last.html` for debugging.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.
 
 ## Telegram setup (BotFather + chat ID)

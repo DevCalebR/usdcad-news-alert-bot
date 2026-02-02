@@ -5,10 +5,13 @@ import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
+
+from . import config
 
 LOGGER = logging.getLogger(__name__)
 FF_CALENDAR_URL = "https://www.forexfactory.com/calendar"
@@ -179,12 +182,33 @@ def _iter_calendar_rows(soup: BeautifulSoup):
     return soup.select("tr[class*='calendar__row']")
 
 
-def fetch_events_usdcad_ff(days_ahead: int = 14) -> list[dict]:
-    events, _ = fetch_events_usdcad_ff_with_meta(days_ahead=days_ahead)
+def _notify_parse_suspect(health_notifier: Any, html: str) -> None:
+    debug_path = Path(".state/ff_last.html")
+    try:
+        debug_path.parent.mkdir(parents=True, exist_ok=True)
+        debug_path.write_text(html, encoding="utf-8")
+    except Exception as exc:
+        LOGGER.warning("Failed saving ForexFactory debug HTML: %s", exc)
+    if health_notifier is not None and config.get_health_alerts_enabled():
+        try:
+            health_notifier.notify_once_per_cooldown(
+                key="calendar_parse_suspect",
+                message=(
+                    "ForexFactory HTML fetched but USD/CAD parsing returned zero events; "
+                    "markup may have changed. Debug saved to .state/ff_last.html."
+                ),
+                level="ERROR",
+            )
+        except Exception as exc:
+            LOGGER.warning("Failed to send parse suspect health alert: %s", exc)
+
+
+def fetch_events_usdcad_ff(days_ahead: int = 14, health_notifier: Any = None) -> list[dict]:
+    events, _ = fetch_events_usdcad_ff_with_meta(days_ahead=days_ahead, health_notifier=health_notifier)
     return events
 
 
-def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14) -> tuple[list[dict], dict]:
+def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14, health_notifier: Any = None) -> tuple[list[dict], dict]:
     html = _fetch_calendar_html()
     if not html:
         return [], {"raw_fetch_ok": False, "raw_row_count": 0}
@@ -254,6 +278,9 @@ def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14) -> tuple[list[dict], 
         impact_counts[2],
         impact_counts[3],
     )
+
+    if len(events) == 0 and len(rows) > 0:
+        _notify_parse_suspect(health_notifier, html)
 
     return sorted(events, key=lambda item: item["datetime_et"]), {
         "raw_fetch_ok": True,

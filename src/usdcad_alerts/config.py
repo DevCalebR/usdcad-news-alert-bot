@@ -23,6 +23,9 @@ SPREAD_MAX_PIPS = os.getenv("SPREAD_MAX_PIPS", "2.5")
 NO_TRADE_IF_OVERLAP_MIN = os.getenv("NO_TRADE_IF_OVERLAP_MIN", "30")
 NO_TRADE_IMPORTANCE_MIN = os.getenv("NO_TRADE_IMPORTANCE_MIN", "3")
 PLAN_MODE = os.getenv("PLAN_MODE", "conditional").strip().lower()
+OANDA_STALE_MINUTES = os.getenv("OANDA_STALE_MINUTES", "10")
+DAILY_HEALTH_SUMMARY_ENABLED = os.getenv("DAILY_HEALTH_SUMMARY_ENABLED", "1")
+DAILY_HEALTH_SUMMARY_TIME_ET = os.getenv("DAILY_HEALTH_SUMMARY_TIME_ET", "18:30")
 
 
 def _parse_int(value: str, default: int) -> int:
@@ -68,6 +71,9 @@ class Settings:
     no_trade_if_overlap_min: int
     no_trade_importance_min: int
     plan_mode: str
+    oanda_stale_minutes: int
+    daily_health_summary_enabled: bool
+    daily_health_summary_time_et: str
     telegram_token: str | None
     telegram_chat_id: str | None
     oanda_token: str | None
@@ -96,6 +102,9 @@ def get_settings() -> Settings:
         no_trade_if_overlap_min=max(1, _parse_int(NO_TRADE_IF_OVERLAP_MIN, 30)),
         no_trade_importance_min=max(1, _parse_int(NO_TRADE_IMPORTANCE_MIN, 3)),
         plan_mode="conditional" if PLAN_MODE not in {"conditional", "bias_only"} else PLAN_MODE,
+        oanda_stale_minutes=max(1, _parse_int(OANDA_STALE_MINUTES, 10)),
+        daily_health_summary_enabled=_parse_bool_int(DAILY_HEALTH_SUMMARY_ENABLED, True),
+        daily_health_summary_time_et=str(DAILY_HEALTH_SUMMARY_TIME_ET).strip() or "18:30",
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID"),
         oanda_token=os.getenv("OANDA_TOKEN"),
@@ -180,6 +189,18 @@ def get_no_trade_importance_min() -> int:
 
 def get_plan_mode() -> str:
     return get_settings().plan_mode
+
+
+def get_oanda_stale_minutes() -> int:
+    return get_settings().oanda_stale_minutes
+
+
+def get_daily_health_summary_enabled() -> bool:
+    return get_settings().daily_health_summary_enabled
+
+
+def get_daily_health_summary_time_et() -> str:
+    return get_settings().daily_health_summary_time_et
 
 
 def oanda_enabled() -> bool:

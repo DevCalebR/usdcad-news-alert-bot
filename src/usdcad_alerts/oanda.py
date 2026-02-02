@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 
@@ -135,6 +137,25 @@ def _mid_from_pricing(pricing: dict) -> float:
 
 
 def get_usdcad_context() -> dict:
+    from .health import HealthNotifier
+    from .notifiers import build_notifier_from_env
+
+    health_notifier = None
+    if config.get_health_alerts_enabled():
+        health_notifier = HealthNotifier(
+            build_notifier_from_env(),
+            state_path=config.get_health_state_path(),
+            cooldown_minutes=config.get_health_cooldown_minutes(),
+        )
+
+    def _notify(key: str, message: str, level: str = "ERROR") -> None:
+        if health_notifier is None:
+            return
+        try:
+            health_notifier.notify_once_per_cooldown(key=key, message=message, level=level)
+        except Exception:
+            pass
+
     client = OandaClient()
     if not client.enabled:
         return {
@@ -153,6 +174,7 @@ def get_usdcad_context() -> dict:
         candles_raw = client.fetch_candles(INSTRUMENT, granularity, count)
     except Exception as exc:
         LOGGER.warning("OANDA context unavailable: %s", exc)
+        _notify("oanda_fetch_failed", f"OANDA context fetch failed: {exc}")
         return {
             "available": False,
             "enabled": False,
@@ -167,6 +189,7 @@ def get_usdcad_context() -> dict:
             candles.append(parsed)
 
     if len(candles) < periods + 1:
+        _notify("oanda_fetch_failed", "OANDA context has insufficient candles.")
         return {
             "available": False,
             "enabled": False,
@@ -178,6 +201,7 @@ def get_usdcad_context() -> dict:
         current_price = _mid_from_pricing(pricing)
         spread_pips = _spread_pips(pricing)
     except Exception as exc:
+        _notify("oanda_fetch_failed", f"OANDA pricing parse failed: {exc}")
         return {
             "available": False,
             "enabled": False,
@@ -192,6 +216,19 @@ def get_usdcad_context() -> dict:
     move_since_session_open_pips = (current_price - session_open) / PIP_SIZE
     move_since_last_close_pips = (current_price - last_close) / PIP_SIZE
     extension_ratio = abs(move_since_session_open_pips) / atr_pips if atr_pips > 0 else 0.0
+    last_candle_time = candles[-1]["time"]
+    age_min = (
+        datetime.now(timezone.utc) - last_candle_time.astimezone(timezone.utc)
+    ).total_seconds() / 60.0
+    if age_min > config.get_oanda_stale_minutes():
+        _notify(
+            "oanda_stale",
+            (
+                f"OANDA last candle is stale ({age_min:.1f}m old > "
+                f"{config.get_oanda_stale_minutes()}m)."
+            ),
+            level="WARN",
+        )
 
     return {
         "available": True,
@@ -210,4 +247,6 @@ def get_usdcad_context() -> dict:
         "spread_pips": spread_pips,
         "granularity": granularity,
         "atr_periods": periods,
+        "last_candle_time": last_candle_time,
+        "last_candle_age_min": age_min,
     }

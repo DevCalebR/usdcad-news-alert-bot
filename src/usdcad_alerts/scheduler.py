@@ -327,14 +327,10 @@ def _fetch_events(provider: str, health_notifier: HealthNotifier) -> tuple[list[
         events = calendar_te.fetch_events_us_ca(days_ahead=14)
         return events, {"raw_fetch_ok": True, "raw_row_count": len(events)}
 
-    events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=14)
-    if meta.get("raw_fetch_ok") and int(meta.get("raw_row_count", 0)) > 0 and len(events) == 0:
-        _health_notify(
-            health_notifier,
-            "calendar_parse_suspect",
-            "ForexFactory fetch returned rows but no parsable USD/CAD events; HTML structure may have changed.",
-            level="WARN",
-        )
+    events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(
+        days_ahead=14,
+        health_notifier=health_notifier,
+    )
     return events, meta
 
 
@@ -344,6 +340,100 @@ def fetch_events_with_health(provider: str, health_notifier: HealthNotifier) -> 
     except Exception as exc:
         _health_notify(health_notifier, "calendar_fetch_failed", f"Calendar fetch failed: {exc}")
         return [], {"raw_fetch_ok": False, "raw_row_count": 0}
+
+
+def _daily_summary_job_id() -> str:
+    return "daily-health-summary"
+
+
+def _parse_daily_summary_time(value: str) -> tuple[int, int]:
+    token = str(value or "").strip()
+    try:
+        hour_str, minute_str = token.split(":", 1)
+        hour = int(hour_str)
+        minute = int(minute_str)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    except Exception:
+        pass
+    return 18, 30
+
+
+def _send_daily_health_summary(scheduler: Any, provider: str, selected_events: int) -> None:
+    tz = ZoneInfo(config.TIMEZONE)
+    health_notifier = _build_health_notifier()
+    counts = health_notifier.recent_counts_by_key(hours=24)
+    counts_text = (
+        ", ".join(f"{k}:{v}" for k, v in sorted(counts.items()))
+        if counts
+        else "none"
+    )
+    next_alert = _next_alert_details(scheduler, tz)
+    if next_alert is None:
+        next_alert_text = "none scheduled"
+    else:
+        when_text, event_name, alert_type = next_alert
+        next_alert_text = f"{when_text} ET | {event_name} | {alert_type}"
+    msg = (
+        "⚠️ USD/CAD Bot Health Daily Summary\n"
+        f"Provider: {provider}\n"
+        f"Events scheduled: {selected_events}\n"
+        f"Jobs active: {len(scheduler.get_jobs())}\n"
+        f"Last 24h health alerts: {counts_text}\n"
+        f"Next alert: {next_alert_text}"
+    )
+    try:
+        build_notifier_from_env().send(msg)
+    except Exception as exc:
+        LOGGER.warning("Daily health summary delivery failed: %s", exc)
+    LOGGER.info(msg)
+
+
+def schedule_daily_health_summary(
+    scheduler: Any, *, provider: str, selected_events: int
+) -> str | None:
+    if not config.get_daily_health_summary_enabled():
+        return None
+    hour, minute = _parse_daily_summary_time(config.get_daily_health_summary_time_et())
+    job_id = _daily_summary_job_id()
+    scheduler.add_job(
+        _send_daily_health_summary,
+        id=job_id,
+        trigger="cron",
+        hour=hour,
+        minute=minute,
+        args=[scheduler, provider, selected_events],
+        replace_existing=True,
+    )
+    LOGGER.info("Scheduled daily health summary at %02d:%02d ET", hour, minute)
+    return job_id
+
+
+def check_no_events_next_24h(
+    ranked_events: list[dict],
+    *,
+    now: datetime,
+    tz: ZoneInfo,
+    provider: str,
+    stats: dict,
+    health_notifier: HealthNotifier,
+) -> None:
+    next_24h_cutoff = now + timedelta(hours=24)
+    next_24h_count = sum(
+        1 for event in ranked_events if now <= event["datetime_et"].astimezone(tz) <= next_24h_cutoff
+    )
+    if next_24h_count == 0:
+        _health_notify(
+            health_notifier,
+            "no_events_next_24h",
+            (
+                "No events in next 24h after filters: "
+                f"provider={provider}, fetched={stats['fetched']}, relevant={stats['relevant']}, "
+                f"after_importance={stats['after_importance']}, after_speech={stats['after_speeches']}, "
+                f"selected={stats['selected']}."
+            ),
+            level="WARN",
+        )
 
 
 def schedule_events() -> Any:
@@ -373,9 +463,16 @@ def schedule_events() -> Any:
             f"No relevant US/CAD events found from provider {provider}.",
             level="WARN",
         )
-    _mark_conflicts(ranked)
-
     now = datetime.now(tz)
+    check_no_events_next_24h(
+        ranked,
+        now=now,
+        tz=tz,
+        provider=provider,
+        stats=stats,
+        health_notifier=health_notifier,
+    )
+    _mark_conflicts(ranked)
     scheduled_preview: list[tuple[datetime, str, str]] = []
     for event in ranked:
         event_time = event["datetime_et"].astimezone(tz)
@@ -407,6 +504,11 @@ def schedule_events() -> Any:
             selected_events=stats["selected"],
             heartbeat_times_et=config.get_heartbeat_times_et(),
         )
+    schedule_daily_health_summary(
+        scheduler,
+        provider=provider,
+        selected_events=stats["selected"],
+    )
 
     scheduler._usdcad_provider = provider
     scheduler._usdcad_selected_events = stats["selected"]
