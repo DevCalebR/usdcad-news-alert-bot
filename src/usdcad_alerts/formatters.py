@@ -81,6 +81,84 @@ def _plan_lines(event: dict, tradeability: dict) -> list[str]:
     return _conditional_plan(event)
 
 
+def _event_type(event: dict) -> str | None:
+    name = str(event.get("event", "")).upper()
+    country = str(event.get("country", "")).upper()
+    if "UNITED STATES" in country:
+        if "CPI" in name or "INFLATION" in name:
+            return "US_CPI"
+        if "NON-FARM" in name or "NONFARM" in name or "NFP" in name:
+            return "US_NFP"
+        if "FOMC" in name and ("RATE" in name or "INTEREST" in name):
+            return "FOMC_RATE"
+    if "CANADA" in country:
+        if "CPI" in name or "INFLATION" in name:
+            return "CA_CPI"
+        if "EMPLOYMENT" in name or "UNEMPLOYMENT" in name:
+            return "CA_JOBS"
+        if ("BOC" in name or "BANK OF CANADA" in name) and "RATE" in name:
+            return "BOC_RATE"
+    return None
+
+
+def _macro_direction(macro: dict) -> int:
+    action = str(macro.get("action", "")).upper()
+    if "BUY USD/CAD" in action:
+        return 1
+    if "SELL USD/CAD" in action:
+        return -1
+    return 0
+
+
+def _heuristic_line(event: dict, macro: dict | None) -> str | None:
+    if not config.get_event_heuristics_enabled():
+        return None
+    if not macro or not macro.get("enabled"):
+        return None
+    event_type = _event_type(event)
+    if not event_type:
+        return None
+    direction = _macro_direction(macro)
+
+    if event_type == "US_CPI":
+        if direction > 0:
+            return "Heuristic: US CPI + bullish USD macro: upside USD/CAD risk on hot print; volatility elevated."
+        if direction < 0:
+            return "Heuristic: US CPI + bearish USD macro: downside USD/CAD risk on soft print; volatility elevated."
+        return "Heuristic: US CPI: inflation surprise can move USD/CAD; volatility elevated."
+    if event_type == "US_NFP":
+        if direction > 0:
+            return "Heuristic: US NFP + bullish USD macro: upside USD/CAD risk on strong jobs; volatility elevated."
+        if direction < 0:
+            return "Heuristic: US NFP + bearish USD macro: downside USD/CAD risk on weak jobs; volatility elevated."
+        return "Heuristic: US NFP: jobs surprise can move USD/CAD; volatility elevated."
+    if event_type == "FOMC_RATE":
+        if direction > 0:
+            return "Heuristic: FOMC rate decision: volatility high; bias aligns with bullish USD rate-diff."
+        if direction < 0:
+            return "Heuristic: FOMC rate decision: volatility high; bias aligns with bearish USD rate-diff."
+        return "Heuristic: FOMC rate decision: volatility high; bias follows rate-diff regime."
+    if event_type == "CA_CPI":
+        if direction > 0:
+            return "Heuristic: Canada CPI + bullish USD macro: downside CAD risk; upside USD/CAD on soft CPI."
+        if direction < 0:
+            return "Heuristic: Canada CPI + bearish USD macro: CAD support risk; downside USD/CAD on firm CPI."
+        return "Heuristic: Canada CPI: CPI surprise can move USD/CAD; volatility elevated."
+    if event_type == "CA_JOBS":
+        if direction > 0:
+            return "Heuristic: Canada jobs + bullish USD macro: downside CAD risk; upside USD/CAD on weak jobs."
+        if direction < 0:
+            return "Heuristic: Canada jobs + bearish USD macro: CAD support risk; downside USD/CAD on strong jobs."
+        return "Heuristic: Canada jobs: jobs surprise can move USD/CAD; volatility elevated."
+    if event_type == "BOC_RATE":
+        if direction > 0:
+            return "Heuristic: BoC rate decision: volatility high; bias aligns with bullish USD rate-diff."
+        if direction < 0:
+            return "Heuristic: BoC rate decision: volatility high; bias aligns with bearish USD rate-diff."
+        return "Heuristic: BoC rate decision: volatility high; bias follows rate-diff regime."
+    return None
+
+
 def _macro_lines(macro: dict | None) -> list[str]:
     if not macro or not macro.get("enabled"):
         return []
@@ -118,7 +196,11 @@ def format_pre_event_alert(
         f"Bias: {bias['bias']} | Confidence: {bias['confidence']:.2f}",
     ]
     lines.extend(_market_context_lines(ctx))
-    lines.extend(_plan_lines(event, tradeability))
+    plan_lines = _plan_lines(event, tradeability)
+    heuristic = _heuristic_line(event, macro)
+    if heuristic:
+        plan_lines.append(heuristic)
+    lines.extend(plan_lines)
     lines.extend(_macro_lines(macro))
     _append_calendar_source_if_enabled(lines, event)
     return "\n".join(lines)

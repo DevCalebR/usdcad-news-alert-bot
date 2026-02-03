@@ -37,6 +37,7 @@ MACRO_CONTEXT_ENABLED = os.getenv("MACRO_CONTEXT_ENABLED", "0")
 MACRO_REFRESH_MINUTES = os.getenv("MACRO_REFRESH_MINUTES", "360")
 MACRO_CACHE_DIR = os.getenv("MACRO_CACHE_DIR", ".cache/macro")
 FRED_API_KEY = os.getenv("FRED_API_KEY")
+EVENT_HEURISTICS_ENABLED = os.getenv("EVENT_HEURISTICS_ENABLED", "0")
 
 
 def _parse_int(value: str, default: int) -> int:
@@ -96,6 +97,7 @@ class Settings:
     macro_refresh_minutes: int
     macro_cache_dir: str
     fred_api_key: str | None
+    event_heuristics_enabled: bool
     telegram_token: str | None
     telegram_chat_id: str | None
     oanda_token: str | None
@@ -138,6 +140,7 @@ def get_settings() -> Settings:
         macro_refresh_minutes=max(5, _parse_int(MACRO_REFRESH_MINUTES, 360)),
         macro_cache_dir=str(MACRO_CACHE_DIR).strip() or ".cache/macro",
         fred_api_key=FRED_API_KEY,
+        event_heuristics_enabled=_parse_bool_int(EVENT_HEURISTICS_ENABLED, False),
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID"),
         oanda_token=os.getenv("OANDA_TOKEN"),
@@ -278,6 +281,10 @@ def get_macro_cache_dir() -> str:
 
 def get_fred_api_key() -> str | None:
     return get_settings().fred_api_key
+
+
+def get_event_heuristics_enabled() -> bool:
+    return get_settings().event_heuristics_enabled
 
 
 def oanda_enabled() -> bool:

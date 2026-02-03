@@ -46,6 +46,7 @@ CALENDAR_AUDIT_IMPORTANCE_MIN=2
 CALENDAR_INCLUDE_SOURCE_IN_ALERTS=0
 CALENDAR_SNAPSHOT_PATH=.state/calendar_snapshot.json
 CALENDAR_SNAPSHOT_MAX_AGE_MINUTES=1440
+EVENT_HEURISTICS_ENABLED=0
 TIMEZONE=America/New_York
 ```
 
@@ -79,6 +80,7 @@ Notes:
 - `CALENDAR_INCLUDE_SOURCE_IN_ALERTS=1` appends calendar source at the bottom of alerts (default off).
 - `CALENDAR_SNAPSHOT_PATH` sets the parsed snapshot fallback path (default `.state/calendar_snapshot.json`).
 - `CALENDAR_SNAPSHOT_MAX_AGE_MINUTES` limits snapshot fallback age (default `1440`).
+- `EVENT_HEURISTICS_ENABLED=1` appends event-type heuristic line to pre-event alerts (default off).
 - Macro series configuration lives in `config/macro_series.json` (edit series IDs there).
 - If ForexFactory parsing looks broken, the latest raw page is saved to `.state/ff_last.html` for debugging.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.
