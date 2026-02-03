@@ -40,20 +40,24 @@ def _load_config() -> tuple[MacroSeries, bool]:
         return MacroSeries(fred={}, boc={}), True
 
 
-def _trend_label(values: list[float]) -> str | None:
-    if len(values) < 5:
+def _trend_direction(values: list[float], window: int = 5) -> tuple[int, float] | None:
+    if len(values) < 2:
         return None
-    recent = values[-5:]
-    delta = recent[-1] - recent[0]
+    count = min(window, len(values))
+    start = values[-count]
+    end = values[-1]
+    delta = end - start
     if abs(delta) < 1e-9:
-        return "flat"
-    return "up" if delta > 0 else "down"
+        return 0, 0.0
+    direction = 1 if delta > 0 else -1
+    return direction, abs(delta)
 
 
-def _pct_change(values: list[float]) -> float | None:
-    if len(values) < 5:
+def _pct_change(values: list[float], window: int = 5) -> float | None:
+    if len(values) < 2:
         return None
-    start = values[-5]
+    count = min(window, len(values))
+    start = values[-count]
     end = values[-1]
     if start == 0:
         return None
@@ -82,6 +86,22 @@ def _warn_if_stale(series_id: str, meta: dict[str, Any] | None, refresh_minutes:
     if staleness > 2 * refresh_minutes:
         return f"{series_id} stale ({staleness}m)"
     return None
+
+
+def _series_age_minutes(series: list[tuple[date, float]]) -> int | None:
+    if not series:
+        return None
+    last_date = series[-1][0]
+    last_dt = datetime.combine(last_date, time.min, tzinfo=timezone.utc)
+    return int((datetime.now(timezone.utc) - last_dt).total_seconds() / 60)
+
+
+def _driver_payload(direction: int, strength: float, age_minutes: int | None) -> dict[str, Any]:
+    return {
+        "direction": direction,
+        "strength": max(0.0, min(1.0, strength)),
+        "age_minutes": age_minutes,
+    }
 
 
 def compute_macro_context(health_notifier: HealthNotifier | None = None) -> dict[str, Any]:
@@ -157,34 +177,34 @@ def compute_macro_context(health_notifier: HealthNotifier | None = None) -> dict
     us_policy = series_values.get("us_policy_proxy")
     ca_policy = series_values.get("ca_policy_proxy")
     if us_policy and ca_policy:
-        rate_diff_latest = us_policy[-1][1] - ca_policy[-1][1]
-        drivers["rate_diff_latest"] = rate_diff_latest
-        trend = _trend_label([v for _, v in us_policy])
-        trend_ca = _trend_label([v for _, v in ca_policy])
-        if trend and trend_ca:
-            combined = us_policy[-5:]
-            combined_ca = ca_policy[-5:]
-            values = [u[1] - c[1] for u, c in zip(combined, combined_ca)]
-            drivers["rate_diff_trend_5"] = _trend_label(values)
-        elif trend:
-            drivers["rate_diff_trend_5"] = trend
+        diff_values = [u[1] - c[1] for u, c in zip(us_policy, ca_policy)]
+        trend = _trend_direction(diff_values, window=5)
+        if trend:
+            direction, magnitude = trend
+            strength = min(1.0, magnitude / 0.25)
+            age = max(_series_age_minutes(us_policy) or 0, _series_age_minutes(ca_policy) or 0)
+            drivers["rate_diff_trend"] = _driver_payload(direction, strength, age)
 
     oil_series = series_values.get("oil")
     if oil_series:
         oil_values = [v for _, v in oil_series]
-        oil_change = _pct_change(oil_values)
+        oil_change = _pct_change(oil_values, window=5)
         if oil_change is not None:
-            drivers["oil_5d_pct"] = oil_change
+            direction = -1 if oil_change > 0 else 1 if oil_change < 0 else 0
+            strength = min(1.0, abs(oil_change) / 5.0)
+            age = _series_age_minutes(oil_series)
+            drivers["oil_trend"] = _driver_payload(direction, strength, age)
 
     us_inflation = series_values.get("us_inflation_proxy")
     ca_inflation = series_values.get("ca_inflation_proxy")
     if us_inflation and ca_inflation:
-        inflation_diff_latest = us_inflation[-1][1] - ca_inflation[-1][1]
-        drivers["inflation_diff_latest"] = inflation_diff_latest
-        values = [u[1] - c[1] for u, c in zip(us_inflation[-5:], ca_inflation[-5:])]
-        trend = _trend_label(values)
+        diff_values = [u[1] - c[1] for u, c in zip(us_inflation, ca_inflation)]
+        trend = _trend_direction(diff_values, window=5)
         if trend:
-            drivers["inflation_diff_trend_5"] = trend
+            direction, magnitude = trend
+            strength = min(1.0, magnitude / 0.3)
+            age = max(_series_age_minutes(us_inflation) or 0, _series_age_minutes(ca_inflation) or 0)
+            drivers["inflation_diff_trend"] = _driver_payload(direction, strength, age)
 
     result["drivers"] = drivers
     result["series_meta"] = series_meta

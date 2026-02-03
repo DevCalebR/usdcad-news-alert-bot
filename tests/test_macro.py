@@ -66,13 +66,58 @@ def test_fred_parsing_ignores_missing_values(macro_cache_dir, monkeypatch):
 
 def test_macro_bias_scoring_deterministic():
     drivers = {
-        "rate_diff_trend_5": "up",
-        "oil_5d_pct": -3.0,
-        "inflation_diff_trend_5": "down",
+        "rate_diff_trend": {"direction": 1, "strength": 0.8, "age_minutes": 30},
+        "oil_trend": {"direction": 1, "strength": 0.6, "age_minutes": 30},
+        "inflation_diff_trend": {"direction": -1, "strength": 0.4, "age_minutes": 30},
     }
     result = macro_bias.score_macro(drivers, warnings=[])
-    assert result["score"] == 1
     assert result["bias"] == "BULLISH_USDCAD"
     assert result["action"] == "BUY USD/CAD"
     assert result["confidence"] >= 0
-    assert "rate diff trend" in result["top_drivers"][0]
+    assert "rate diff" in result["top_drivers"][0]
+
+
+def test_macro_bias_stale_driver_reduces_confidence(monkeypatch):
+    monkeypatch.setattr(config, "get_macro_refresh_minutes", lambda: 360)
+    fresh = {
+        "rate_diff_trend": {"direction": 1, "strength": 1.0, "age_minutes": 30},
+        "oil_trend": {"direction": 1, "strength": 0.6, "age_minutes": 30},
+        "inflation_diff_trend": {"direction": 1, "strength": 0.5, "age_minutes": 30},
+    }
+    stale = {
+        "rate_diff_trend": {"direction": 1, "strength": 1.0, "age_minutes": 720},
+        "oil_trend": {"direction": 1, "strength": 0.6, "age_minutes": 720},
+        "inflation_diff_trend": {"direction": 1, "strength": 0.5, "age_minutes": 720},
+    }
+    fresh_result = macro_bias.score_macro(fresh, warnings=[])
+    stale_result = macro_bias.score_macro(stale, warnings=[])
+    assert stale_result["confidence"] < fresh_result["confidence"]
+
+
+def test_macro_bias_conflict_reduces_confidence(monkeypatch):
+    monkeypatch.setattr(config, "get_macro_refresh_minutes", lambda: 360)
+    aligned = {
+        "rate_diff_trend": {"direction": 1, "strength": 0.9, "age_minutes": 30},
+        "oil_trend": {"direction": 1, "strength": 0.7, "age_minutes": 30},
+        "inflation_diff_trend": {"direction": 1, "strength": 0.6, "age_minutes": 30},
+    }
+    mixed = {
+        "rate_diff_trend": {"direction": 1, "strength": 0.9, "age_minutes": 30},
+        "oil_trend": {"direction": -1, "strength": 0.7, "age_minutes": 30},
+        "inflation_diff_trend": {"direction": 1, "strength": 0.6, "age_minutes": 30},
+    }
+    aligned_result = macro_bias.score_macro(aligned, warnings=[])
+    mixed_result = macro_bias.score_macro(mixed, warnings=[])
+    assert mixed_result["confidence"] < aligned_result["confidence"]
+    assert "MIXED" in " ".join(mixed_result["warnings"])
+
+
+def test_macro_bias_dominant_driver_keeps_bias(monkeypatch):
+    monkeypatch.setattr(config, "get_macro_refresh_minutes", lambda: 360)
+    drivers = {
+        "rate_diff_trend": {"direction": 1, "strength": 1.0, "age_minutes": 30},
+        "oil_trend": {"direction": -1, "strength": 0.2, "age_minutes": 30},
+        "inflation_diff_trend": {"direction": -1, "strength": 0.1, "age_minutes": 30},
+    }
+    result = macro_bias.score_macro(drivers, warnings=[])
+    assert result["bias"] == "BULLISH_USDCAD"
