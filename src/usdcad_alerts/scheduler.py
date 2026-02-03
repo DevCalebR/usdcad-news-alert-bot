@@ -403,6 +403,36 @@ def _parse_daily_summary_time(value: str) -> tuple[int, int]:
     return 18, 30
 
 
+def _calendar_audit(
+    provider: str, health_notifier: HealthNotifier
+) -> dict[str, int | str]:
+    lookahead_days = config.get_calendar_audit_lookahead_days()
+    importance_min = config.get_calendar_audit_importance_min()
+    min_events = config.get_calendar_audit_min_events()
+    events, meta = fetch_events_with_health(provider, health_notifier)
+    tz = ZoneInfo(config.TIMEZONE)
+    now = datetime.now(tz)
+    cutoff = now + timedelta(days=lookahead_days)
+    count = 0
+    for event in events:
+        dt = event.get("datetime_et")
+        if not isinstance(dt, datetime):
+            continue
+        dt_local = dt.astimezone(tz)
+        if dt_local < now or dt_local > cutoff:
+            continue
+        if int(event.get("importance", 0) or 0) >= importance_min:
+            count += 1
+    source = str((meta or {}).get("calendar_source") or "unavailable")
+    return {
+        "count": count,
+        "source": source,
+        "lookahead_days": lookahead_days,
+        "importance_min": importance_min,
+        "min_events": min_events,
+    }
+
+
 def _send_daily_health_summary(
     scheduler: Any, provider: str, selected_events: int, calendar_source_line: str
 ) -> None:
@@ -420,10 +450,35 @@ def _send_daily_health_summary(
     else:
         when_text, event_name, alert_type = next_alert
         next_alert_text = f"{when_text} ET | {event_name} | {alert_type}"
+    audit = _calendar_audit(provider, health_notifier)
+    audit_count = int(audit["count"])
+    audit_importance = int(audit["importance_min"])
+    audit_days = int(audit["lookahead_days"])
+    audit_source = str(audit["source"])
+    audit_min_events = int(audit["min_events"])
+    audit_line = (
+        "Calendar audit: "
+        f"{audit_count} events (>=imp{audit_importance}) "
+        f"in next {audit_days}d (source={audit_source})"
+    )
+    if audit_count < audit_min_events:
+        audit_line = f"{audit_line} LOW"
+        if config.get_calendar_audit_enabled():
+            _health_notify(
+                health_notifier,
+                "calendar_audit_low_events",
+                (
+                    "Calendar audit low events: "
+                    f"source={audit_source}, count={audit_count}, "
+                    f"lookahead_days={audit_days}, importance_min={audit_importance}."
+                ),
+                level="WARN",
+            )
     msg = (
         "⚠️ USD/CAD Bot Health Daily Summary\n"
         f"Provider: {provider}\n"
         f"{calendar_source_line}\n"
+        f"{audit_line}\n"
         f"Events scheduled: {selected_events}\n"
         f"Jobs active: {len(scheduler.get_jobs())}\n"
         f"Last 24h health alerts: {counts_text}\n"

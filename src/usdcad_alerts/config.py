@@ -26,6 +26,10 @@ PLAN_MODE = os.getenv("PLAN_MODE", "conditional").strip().lower()
 OANDA_STALE_MINUTES = os.getenv("OANDA_STALE_MINUTES", "10")
 DAILY_HEALTH_SUMMARY_ENABLED = os.getenv("DAILY_HEALTH_SUMMARY_ENABLED", "1")
 DAILY_HEALTH_SUMMARY_TIME_ET = os.getenv("DAILY_HEALTH_SUMMARY_TIME_ET", "18:30")
+CALENDAR_AUDIT_ENABLED = os.getenv("CALENDAR_AUDIT_ENABLED", "1")
+CALENDAR_AUDIT_LOOKAHEAD_DAYS = os.getenv("CALENDAR_AUDIT_LOOKAHEAD_DAYS", "7")
+CALENDAR_AUDIT_MIN_EVENTS = os.getenv("CALENDAR_AUDIT_MIN_EVENTS", "3")
+CALENDAR_AUDIT_IMPORTANCE_MIN = os.getenv("CALENDAR_AUDIT_IMPORTANCE_MIN", "2")
 CALENDAR_INCLUDE_SOURCE_IN_ALERTS = os.getenv("CALENDAR_INCLUDE_SOURCE_IN_ALERTS", "0")
 CALENDAR_SNAPSHOT_PATH = os.getenv("CALENDAR_SNAPSHOT_PATH", ".state/calendar_snapshot.json")
 CALENDAR_SNAPSHOT_MAX_AGE_MINUTES = os.getenv("CALENDAR_SNAPSHOT_MAX_AGE_MINUTES", "1440")
@@ -81,6 +85,10 @@ class Settings:
     oanda_stale_minutes: int
     daily_health_summary_enabled: bool
     daily_health_summary_time_et: str
+    calendar_audit_enabled: bool
+    calendar_audit_lookahead_days: int
+    calendar_audit_min_events: int
+    calendar_audit_importance_min: int
     calendar_include_source_in_alerts: bool
     calendar_snapshot_path: str
     calendar_snapshot_max_age_minutes: int
@@ -119,6 +127,10 @@ def get_settings() -> Settings:
         oanda_stale_minutes=max(1, _parse_int(OANDA_STALE_MINUTES, 10)),
         daily_health_summary_enabled=_parse_bool_int(DAILY_HEALTH_SUMMARY_ENABLED, True),
         daily_health_summary_time_et=str(DAILY_HEALTH_SUMMARY_TIME_ET).strip() or "18:30",
+        calendar_audit_enabled=_parse_bool_int(CALENDAR_AUDIT_ENABLED, True),
+        calendar_audit_lookahead_days=max(1, _parse_int(CALENDAR_AUDIT_LOOKAHEAD_DAYS, 7)),
+        calendar_audit_min_events=max(0, _parse_int(CALENDAR_AUDIT_MIN_EVENTS, 3)),
+        calendar_audit_importance_min=max(1, _parse_int(CALENDAR_AUDIT_IMPORTANCE_MIN, 2)),
         calendar_include_source_in_alerts=_parse_bool_int(CALENDAR_INCLUDE_SOURCE_IN_ALERTS, False),
         calendar_snapshot_path=str(CALENDAR_SNAPSHOT_PATH).strip() or ".state/calendar_snapshot.json",
         calendar_snapshot_max_age_minutes=max(1, _parse_int(CALENDAR_SNAPSHOT_MAX_AGE_MINUTES, 1440)),
@@ -222,6 +234,22 @@ def get_daily_health_summary_enabled() -> bool:
 
 def get_daily_health_summary_time_et() -> str:
     return get_settings().daily_health_summary_time_et
+
+
+def get_calendar_audit_enabled() -> bool:
+    return get_settings().calendar_audit_enabled
+
+
+def get_calendar_audit_lookahead_days() -> int:
+    return get_settings().calendar_audit_lookahead_days
+
+
+def get_calendar_audit_min_events() -> int:
+    return get_settings().calendar_audit_min_events
+
+
+def get_calendar_audit_importance_min() -> int:
+    return get_settings().calendar_audit_importance_min
 
 
 def get_calendar_include_source_in_alerts() -> bool:

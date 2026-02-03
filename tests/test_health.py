@@ -1,3 +1,6 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from usdcad_alerts.health import HealthNotifier
 from usdcad_alerts import scheduler
 
@@ -94,3 +97,169 @@ def test_daily_health_summary_includes_calendar_source_line(monkeypatch):
 
     assert messages
     assert "Calendar source: cache (stale) age=12m" in messages[0]
+
+
+def test_calendar_audit_normal_no_alert(monkeypatch, tmp_path):
+    summary_messages = []
+    health_messages = []
+
+    class SummaryNotifier:
+        def send(self, text: str) -> None:
+            summary_messages.append(text)
+
+    class HealthSink:
+        def send(self, text: str) -> None:
+            health_messages.append(text)
+
+    health = HealthNotifier(HealthSink(), state_path=tmp_path / "health.json", cooldown_minutes=60)
+
+    class DummyScheduler:
+        def get_jobs(self):
+            return []
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    events = [
+        {
+            "datetime_et": now + timedelta(days=1),
+            "importance": 2,
+            "country": "United States",
+            "event": "CPI",
+        }
+    ]
+    monkeypatch.setattr(scheduler, "_build_health_notifier", lambda: health)
+    monkeypatch.setattr(scheduler, "build_notifier_from_env", lambda: SummaryNotifier())
+    monkeypatch.setattr(
+        scheduler,
+        "fetch_events_with_health",
+        lambda provider, health_notifier: (events, {"calendar_source": "cache"}),
+    )
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_enabled", lambda: True)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_lookahead_days", lambda: 7)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_importance_min", lambda: 2)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_min_events", lambda: 1)
+
+    scheduler._send_daily_health_summary(
+        DummyScheduler(),
+        "forexfactory",
+        1,
+        "Calendar source: cache (forexfactory) age=1m",
+    )
+
+    assert summary_messages
+    assert "Calendar audit: 1 events (>=imp2) in next 7d (source=cache)" in summary_messages[0]
+    assert health_messages == []
+
+
+def test_calendar_audit_low_count_triggers_throttled_alert(monkeypatch, tmp_path):
+    summary_messages = []
+    health_messages = []
+
+    class SummaryNotifier:
+        def send(self, text: str) -> None:
+            summary_messages.append(text)
+
+    class HealthSink:
+        def send(self, text: str) -> None:
+            health_messages.append(text)
+
+    health = HealthNotifier(HealthSink(), state_path=tmp_path / "health.json", cooldown_minutes=60)
+
+    class DummyScheduler:
+        def get_jobs(self):
+            return []
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    events = [
+        {
+            "datetime_et": now + timedelta(days=1),
+            "importance": 2,
+            "country": "Canada",
+            "event": "CPI",
+        }
+    ]
+    monkeypatch.setattr(scheduler, "_build_health_notifier", lambda: health)
+    monkeypatch.setattr(scheduler, "build_notifier_from_env", lambda: SummaryNotifier())
+    monkeypatch.setattr(
+        scheduler,
+        "fetch_events_with_health",
+        lambda provider, health_notifier: (events, {"calendar_source": "snapshot"}),
+    )
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_enabled", lambda: True)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_lookahead_days", lambda: 7)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_importance_min", lambda: 2)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_min_events", lambda: 3)
+
+    scheduler._send_daily_health_summary(
+        DummyScheduler(),
+        "forexfactory",
+        1,
+        "Calendar source: snapshot age=15m",
+    )
+    scheduler._send_daily_health_summary(
+        DummyScheduler(),
+        "forexfactory",
+        1,
+        "Calendar source: snapshot age=15m",
+    )
+
+    assert summary_messages
+    assert "Calendar audit: 1 events (>=imp2) in next 7d (source=snapshot) LOW" in summary_messages[0]
+    assert len(health_messages) == 1
+    assert "Key: calendar_audit_low_events" in health_messages[0]
+
+
+def test_calendar_audit_respects_thresholds(monkeypatch, tmp_path):
+    summary_messages = []
+    health_messages = []
+
+    class SummaryNotifier:
+        def send(self, text: str) -> None:
+            summary_messages.append(text)
+
+    class HealthSink:
+        def send(self, text: str) -> None:
+            health_messages.append(text)
+
+    health = HealthNotifier(HealthSink(), state_path=tmp_path / "health.json", cooldown_minutes=60)
+
+    class DummyScheduler:
+        def get_jobs(self):
+            return []
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    events = [
+        {
+            "datetime_et": now + timedelta(hours=12),
+            "importance": 2,
+            "country": "United States",
+            "event": "Retail Sales",
+        },
+        {
+            "datetime_et": now + timedelta(days=2),
+            "importance": 3,
+            "country": "Canada",
+            "event": "CPI",
+        },
+    ]
+    monkeypatch.setattr(scheduler, "_build_health_notifier", lambda: health)
+    monkeypatch.setattr(scheduler, "build_notifier_from_env", lambda: SummaryNotifier())
+    monkeypatch.setattr(
+        scheduler,
+        "fetch_events_with_health",
+        lambda provider, health_notifier: (events, {"calendar_source": "live"}),
+    )
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_enabled", lambda: True)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_lookahead_days", lambda: 1)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_importance_min", lambda: 3)
+    monkeypatch.setattr(scheduler.config, "get_calendar_audit_min_events", lambda: 0)
+
+    scheduler._send_daily_health_summary(
+        DummyScheduler(),
+        "forexfactory",
+        1,
+        "Calendar source: live (forexfactory)",
+    )
+
+    assert summary_messages
+    assert "Calendar audit: 0 events (>=imp3) in next 1d (source=live)" in summary_messages[0]
+    assert health_messages == []

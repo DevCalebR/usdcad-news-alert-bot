@@ -39,6 +39,10 @@ PLAN_MODE=conditional
 OANDA_STALE_MINUTES=10
 DAILY_HEALTH_SUMMARY_ENABLED=1
 DAILY_HEALTH_SUMMARY_TIME_ET=18:30
+CALENDAR_AUDIT_ENABLED=1
+CALENDAR_AUDIT_LOOKAHEAD_DAYS=7
+CALENDAR_AUDIT_MIN_EVENTS=3
+CALENDAR_AUDIT_IMPORTANCE_MIN=2
 CALENDAR_INCLUDE_SOURCE_IN_ALERTS=0
 CALENDAR_SNAPSHOT_PATH=.state/calendar_snapshot.json
 CALENDAR_SNAPSHOT_MAX_AGE_MINUTES=1440
@@ -68,6 +72,10 @@ Notes:
 - `OANDA_STALE_MINUTES` warns when latest OANDA candle is older than this threshold (default `10`).
 - `DAILY_HEALTH_SUMMARY_ENABLED=1` enables one concise health summary each day.
 - `DAILY_HEALTH_SUMMARY_TIME_ET` sets summary time in ET (default `18:30`).
+- `CALENDAR_AUDIT_ENABLED=1` enables daily calendar completeness audit (default on).
+- `CALENDAR_AUDIT_LOOKAHEAD_DAYS` sets audit window in days (default `7`).
+- `CALENDAR_AUDIT_MIN_EVENTS` sets minimum expected events in window (default `3`).
+- `CALENDAR_AUDIT_IMPORTANCE_MIN` filters audit count to this importance or higher (default `2`).
 - `CALENDAR_INCLUDE_SOURCE_IN_ALERTS=1` appends calendar source at the bottom of alerts (default off).
 - `CALENDAR_SNAPSHOT_PATH` sets the parsed snapshot fallback path (default `.state/calendar_snapshot.json`).
 - `CALENDAR_SNAPSHOT_MAX_AGE_MINUTES` limits snapshot fallback age (default `1440`).
