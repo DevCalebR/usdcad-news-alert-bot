@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}Eval | Forex UI{% endblock %}
+
+{% block content %}
+  <div class="d-flex align-items-end justify-content-between flex-wrap gap-2 mb-3">
+    <div>
+      <h1 class="h3 mb-1">Eval</h1>
+      <div class="text-body-secondary">Local post-event evaluation artifacts (read-only).</div>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <div class="col-12 col-lg-7">
+      <div class="card fxui-card h-100">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-center gap-2">
+            <div class="fw-semibold">report_latest.md</div>
+            <div>
+              {% if md_exists %}
+                <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('eval_download_md') }}">Download</a>
+              {% endif %}
+            </div>
+          </div>
+
+          {% if md_exists and md_text %}
+            <pre class="fxui-pre bg-body-tertiary p-3 small mt-3">{{ md_text }}</pre>
+          {% else %}
+            <div class="mt-3 text-body-secondary">
+              No report found at <code class="fxui-mono">data/eval/report_latest.md</code>.
+            </div>
+            <div class="mt-3">
+              <div class="small fw-semibold">Generate it:</div>
+              <pre class="fxui-pre bg-body-tertiary p-3 small mt-2 fxui-mono">python -m fx_engine.runners.evaluate_alerts --since-days 7 --max 200
+python -m fx_engine.runners.eval_report</pre>
+            </div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div class="col-12 col-lg-5">
+      <div class="card fxui-card h-100">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-center gap-2">
+            <div class="fw-semibold">report_latest.csv</div>
+            <div>
+              {% if csv_exists %}
+                <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('eval_download_csv') }}">Download</a>
+              {% endif %}
+            </div>
+          </div>
+
+          {% if csv_exists and csv_preview %}
+            <div class="text-body-secondary small mt-2">Preview (first 25 lines):</div>
+            <pre class="fxui-pre bg-body-tertiary p-3 small mt-2 fxui-mono">{{ csv_preview }}</pre>
+          {% else %}
+            <div class="mt-3 text-body-secondary">
+              No CSV found at <code class="fxui-mono">data/eval/report_latest.csv</code>.
+            </div>
+          {% endif %}
+
+          <hr />
+
+          <div class="small fw-semibold">Expectancy calibration</div>
+          <div class="text-body-secondary small mt-2">
+            Calibrate median 60m abs-move expectancy (writes <code class="fxui-mono">data/eval/expectancy_calibrated.json</code>):
+          </div>
+          <pre class="fxui-pre bg-body-tertiary p-3 small mt-2 fxui-mono">python -m fx_engine.runners.calibrate_expectancy</pre>
+          <div class="text-body-secondary small">
+            (Optional) enable filter gate in <code class="fxui-mono">src/fx_engine/config/thresholds.py</code> after calibration.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+

@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard | Forex UI{% endblock %}
+
+{% block content %}
+  <div class="d-flex align-items-end justify-content-between flex-wrap gap-2 mb-3">
+    <div>
+      <h1 class="h3 mb-1">Dashboard</h1>
+      <div class="text-body-secondary">Latest engine snapshots per pair (viewer-only).</div>
+    </div>
+    <div class="d-flex gap-2">
+      <button id="refreshBtn" class="btn btn-outline-primary btn-sm" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <div id="backendAlert" class="alert alert-warning d-none fxui-card"></div>
+  <div class="row g-3" id="cards"></div>
+
+  <div class="mt-4">
+    <div class="text-body-secondary">
+      If you have no data yet, run the engine once:
+      <code class="fxui-mono">python -m fx_engine.runners.engine_run</code>
+    </div>
+  </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  function el(html) {
+    const t = document.createElement("template");
+    t.innerHTML = html.trim();
+    return t.content.firstChild;
+  }
+
+  function badge(text, cls) {
+    return `<span class="badge ${cls}">${text}</span>`;
+  }
+
+  function safe(v) {
+    return (v === null || v === undefined) ? "n/a" : String(v);
+  }
+
+  function renderCard(pair, data, err) {
+    const url = `/analyze/${encodeURIComponent(pair)}`;
+
+    if (err) {
+      return el(`
+        <div class="col-12 col-md-6 col-xl-3">
+          <div class="card fxui-card h-100">
+            <div class="card-body">
+              <div class="d-flex justify-content-between align-items-start gap-2">
+                <div>
+                  <div class="fw-semibold">${pair}</div>
+                  <div class="text-body-secondary small">No data</div>
+                </div>
+                ${badge("UNAVAILABLE", "text-bg-secondary")}
+              </div>
+              <div class="mt-3 small text-body-secondary">
+                ${safe(err.message)}
+              </div>
+              <div class="mt-3">
+                <a class="btn btn-sm btn-outline-secondary" href="${url}">Analyze</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
+    }
+
+    const ts = fxui.fmtTs(data.timestamp);
+    const mid = data.volatility && data.volatility.current_mid != null ? Number(data.volatility.current_mid).toFixed(5) : "n/a";
+    const regime = safe(data.regime && data.regime.regime);
+    const bias = safe(data.structure && data.structure.weekly_bias);
+    const rel = (data.catalyst && data.catalyst.relevance_score != null) ? Number(data.catalyst.relevance_score).toFixed(2) : "n/a";
+    const shouldAlert = !!(data.decision && data.decision.should_alert);
+
+    const next = data.catalyst && data.catalyst.next_event ? data.catalyst.next_event : null;
+    const nextLine = next
+      ? `${safe(next.currency)} • ${safe(next.impact)} • ${safe(next.name)}`
+      : "No upcoming event in window";
+    const nextTime = next ? safe(next.time_local_iso) : "";
+
+    const reasons = (data.decision && Array.isArray(data.decision.reasons)) ? data.decision.reasons.slice(0, 4).join(", ") : "";
+
+    return el(`
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="card fxui-card h-100">
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start gap-2">
+              <div>
+                <div class="fw-semibold">${pair}</div>
+                <div class="text-body-secondary small">${ts}</div>
+              </div>
+              ${shouldAlert ? badge("ALERT", "text-bg-success") : badge("SUPPRESSED", "text-bg-secondary")}
+            </div>
+
+            <div class="mt-3 fxui-kv small">
+              <div class="k">Price</div><div class="v">${mid}</div>
+              <div class="k">Regime</div><div class="v">${regime}</div>
+              <div class="k">Weekly bias</div><div class="v">${bias}</div>
+              <div class="k">Relevance</div><div class="v">${rel}</div>
+            </div>
+
+            <div class="mt-3">
+              <div class="small fw-semibold">Next event</div>
+              <div class="small text-body-secondary">${nextLine}</div>
+              <div class="small text-body-secondary">${nextTime}</div>
+            </div>
+
+            ${reasons ? `<div class="mt-3 small text-body-secondary"><span class="fw-semibold">Reasons:</span> ${reasons}</div>` : ""}
+
+            <div class="mt-3">
+              <a class="btn btn-sm btn-outline-secondary" href="${url}">Analyze</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  async function loadDashboard() {
+    const alert = document.getElementById("backendAlert");
+    const cards = document.getElementById("cards");
+    cards.innerHTML = "";
+    alert.classList.add("d-none");
+
+    let pairs = [];
+    try {
+      pairs = await fxui.fetchJson("/api_proxy/pairs");
+      if (!Array.isArray(pairs)) pairs = [];
+    } catch (e) {
+      alert.textContent = `Backend API unavailable. Start it with: python -m fx_engine.runners.api_server (base={{ backend_base }})`;
+      alert.classList.remove("d-none");
+      return;
+    }
+
+    if (!pairs.length) {
+      alert.textContent = "No pairs configured (backend returned an empty list).";
+      alert.classList.remove("d-none");
+      return;
+    }
+
+    const results = await Promise.allSettled(
+      pairs.map(p => fxui.fetchJson(`/api_proxy/latest?pair=${encodeURIComponent(p)}`))
+    );
+
+    for (let i = 0; i < pairs.length; i++) {
+      const p = pairs[i];
+      const r = results[i];
+      if (r.status === "fulfilled") {
+        cards.appendChild(renderCard(p, r.value, null));
+      } else {
+        cards.appendChild(renderCard(p, null, r.reason || new Error("unavailable")));
+      }
+    }
+  }
+
+  document.getElementById("refreshBtn").addEventListener("click", loadDashboard);
+  loadDashboard();
+</script>
+{% endblock %}
+

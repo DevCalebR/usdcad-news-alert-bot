@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Forex UI{% endblock %}</title>
+
+    <script>
+      (() => {
+        const saved = localStorage.getItem("fxui_theme");
+        const theme = saved === "dark" ? "dark" : "light";
+        document.documentElement.setAttribute("data-bs-theme", theme);
+      })();
+    </script>
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <link href="{{ url_for('static', filename='app.css') }}" rel="stylesheet" />
+    {% block head %}{% endblock %}
+  </head>
+  <body>
+    <nav class="navbar navbar-expand-lg bg-body-tertiary border-bottom">
+      <div class="container-fluid">
+        <a class="navbar-brand fw-semibold" href="{{ url_for('dashboard') }}">FX UI</a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navMain" aria-controls="navMain" aria-expanded="false" aria-label="Toggle navigation">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+
+        <div class="collapse navbar-collapse" id="navMain">
+          <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('dashboard') }}">Dashboard</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('history') }}">History</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('health') }}">Health</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('eval_page') }}">Eval</a>
+            </li>
+          </ul>
+
+          <div class="d-flex align-items-center gap-2">
+            <small class="text-body-secondary d-none d-lg-inline">
+              API: {{ backend_base }}
+            </small>
+            <button id="themeToggle" class="btn btn-outline-secondary btn-sm" type="button">
+              Toggle theme
+            </button>
+          </div>
+        </div>
+      </div>
+    </nav>
+
+    <main class="container py-4">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="border-top py-3">
+      <div class="container">
+        <div class="d-flex flex-column flex-md-row justify-content-between gap-2">
+          <small class="text-body-secondary">Viewer-only. No trading. No direct data-source calls.</small>
+          <small class="text-body-secondary">Powered by backend JSON logs via <code>/api_proxy/*</code>.</small>
+        </div>
+      </div>
+    </footer>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+    {% block extra_js %}{% endblock %}
+  </body>
+</html>
+
