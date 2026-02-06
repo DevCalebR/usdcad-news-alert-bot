@@ -58,6 +58,31 @@ def _select_next_relevant_event(
     return SelectedEvent(event=best, impact=_impact_from_importance(best.importance))
 
 
+def _select_next_preferred_impact_event(
+    events: list[ForexFactoryEvent],
+    *,
+    base_currency: str,
+    quote_currency: str,
+    lookahead_hours: int,
+    now_et: datetime,
+) -> SelectedEvent | None:
+    cutoff = now_et + timedelta(hours=lookahead_hours)
+    relevant = [
+        e
+        for e in events
+        if e.currency in {base_currency, quote_currency}
+        and now_et <= e.datetime_et <= cutoff
+    ]
+    if not relevant:
+        return None
+
+    preferred_impacts = {"high", "medium"}
+    preferred = [e for e in relevant if _impact_from_importance(e.importance) in preferred_impacts]
+    pool = preferred if preferred else relevant
+    best = sorted(pool, key=lambda e: e.datetime_et)[0]
+    return SelectedEvent(event=best, impact=_impact_from_importance(best.importance))
+
+
 def _keyword_match_boost(
     *,
     event_name: str,
@@ -185,7 +210,7 @@ def compute_catalyst_state(
             warnings=["calendar_unavailable"],
         )
 
-    selected = _select_next_relevant_event(
+    selected = _select_next_preferred_impact_event(
         events,
         base_currency=base_currency,
         quote_currency=quote_currency,
