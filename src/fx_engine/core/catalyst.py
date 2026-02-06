@@ -147,6 +147,28 @@ def _select_best_relevance_event(
     return best, float(best_score)
 
 
+def _select_next_medium_high_event(
+    events: list[ForexFactoryEvent],
+    *,
+    base_currency: str,
+    quote_currency: str,
+    lookahead_days: int,
+    now_et: datetime,
+) -> SelectedEvent | None:
+    cutoff = now_et + timedelta(days=lookahead_days)
+    relevant = [
+        e
+        for e in events
+        if e.currency in {base_currency, quote_currency}
+        and now_et <= e.datetime_et <= cutoff
+        and _impact_from_importance(e.importance) in {"high", "medium"}
+    ]
+    if not relevant:
+        return None
+    best = sorted(relevant, key=lambda e: e.datetime_et)[0]
+    return SelectedEvent(event=best, impact=_impact_from_importance(best.importance))
+
+
 def _keyword_match_boost(
     *,
     event_name: str,
@@ -220,7 +242,12 @@ def compute_catalyst_state(
     now_et = datetime.now(ET_TZ)
 
     try:
-        events, meta = ff.fetch_events_with_meta(days_ahead=max(3, int(lookahead / 24) + 1))
+        days_ahead = max(
+            int(thresholds.DAILY_OUTLOOK_LOOKAHEAD_DAYS),
+            int(lookahead / 24) + 1,
+            3,
+        )
+        events, meta = ff.fetch_events_with_meta(days_ahead=days_ahead)
     except Exception as exc:
         LOGGER.warning("Calendar unavailable for %s: %s", pair, exc)
         return CatalystState(
@@ -307,6 +334,25 @@ def compute_catalyst_state(
             actual=info_selected.event.actual,
         )
 
+    daily_event_model: EconomicEvent | None = None
+    daily_selected = _select_next_medium_high_event(
+        events,
+        base_currency=base_currency,
+        quote_currency=quote_currency,
+        lookahead_days=int(thresholds.DAILY_OUTLOOK_LOOKAHEAD_DAYS),
+        now_et=now_et,
+    )
+    if daily_selected is not None:
+        daily_event_model = EconomicEvent(
+            name=daily_selected.event.name,
+            currency=daily_selected.event.currency,
+            impact=daily_selected.impact,
+            time_local_iso=daily_selected.event.datetime_et.isoformat(),
+            forecast=daily_selected.event.forecast,
+            previous=daily_selected.event.previous,
+            actual=daily_selected.event.actual,
+        )
+
     if selected is None:
         warnings: list[str] = []
         try:
@@ -328,6 +374,7 @@ def compute_catalyst_state(
             info_event=info_event_model,
             info_relevance_score=info_score,
             info_time_to_event_minutes=info_tte,
+            daily_outlook_event=daily_event_model,
             blackout_pre_minutes=0,
             blackout_post_minutes=0,
             within_blackout_window=False,
@@ -373,6 +420,7 @@ def compute_catalyst_state(
         info_event=info_event_model,
         info_relevance_score=info_score,
         info_time_to_event_minutes=info_tte,
+        daily_outlook_event=daily_event_model,
         blackout_pre_minutes=pre,
         blackout_post_minutes=post,
         within_blackout_window=within,

@@ -100,6 +100,9 @@ class CatalystState(FxBaseModel):
     info_relevance_score: float | None = None
     info_time_to_event_minutes: int | None = None
 
+    # Daily outlook (medium/high events only, next 7d)
+    daily_outlook_event: EconomicEvent | None = None
+
     blackout_pre_minutes: int = 0
     blackout_post_minutes: int = 0
     within_blackout_window: bool = False
@@ -139,6 +142,8 @@ class DecisionState(FxBaseModel):
     should_info_alert: bool = False
     info_reasons: list[str] = Field(default_factory=list)
     info_message: str | None = None
+    should_daily_outlook: bool = False
+    daily_outlook_message: str | None = None
 
 
 class EngineResult(FxBaseModel):

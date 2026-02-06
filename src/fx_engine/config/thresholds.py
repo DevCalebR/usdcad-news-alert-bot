@@ -23,6 +23,7 @@ SWING_RIGHT = 3
 # Catalyst layer
 RELEVANCE_THRESHOLD = 0.60
 CATALYST_LOOKAHEAD_HOURS = 72
+DAILY_OUTLOOK_LOOKAHEAD_DAYS = 7
 
 IMPACT_BASE_SCORES = {
     "high": 1.0,
@@ -56,6 +57,7 @@ ENGINE_INTERVAL_MINUTES = 5
 
 # Alert dedupe/cooldown (integration-layer; EngineResult schema remains unchanged)
 ALERT_DEDUPE_WINDOW_SECONDS = 21600  # 6h
+DAILY_OUTLOOK_DEDUPE_WINDOW_SECONDS = 86400  # 24h
 
 # Operational health
 HEALTH_SUPPRESSION_WINDOW_RUNS = 288  # 24h at 5m intervals

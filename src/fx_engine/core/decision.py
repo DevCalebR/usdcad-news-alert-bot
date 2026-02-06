@@ -175,6 +175,8 @@ def should_alert(
     info_reasons: list[str] = []
     should_info_alert = False
     info_message: str | None = None
+    should_daily_outlook = False
+    daily_outlook_message: str | None = None
 
     info_event = catalyst.info_event or catalyst.next_event
     info_score = (
@@ -233,6 +235,15 @@ def should_alert(
             info_reasons=info_reasons,
         )
 
+    if bool(regime.available) and bool(structure.available) and bool(volatility.available):
+        should_daily_outlook = True
+        daily_outlook_message = format_daily_outlook_message(
+            regime=regime,
+            structure=structure,
+            catalyst=catalyst,
+            volatility=volatility,
+        )
+
     return DecisionState(
         should_alert=ok,
         reasons=reasons,
@@ -241,6 +252,8 @@ def should_alert(
         should_info_alert=should_info_alert,
         info_reasons=info_reasons,
         info_message=info_message,
+        should_daily_outlook=should_daily_outlook,
+        daily_outlook_message=daily_outlook_message,
     )
 
 
@@ -393,6 +406,58 @@ def format_info_message(
 
     if info_reasons:
         lines.append("Warnings: " + ", ".join(info_reasons))
+
+    return "\n".join(lines).strip()
+
+
+def format_daily_outlook_message(
+    *,
+    regime: RegimeState,
+    structure: StructureState,
+    catalyst: CatalystState,
+    volatility: VolatilityState,
+) -> str:
+    pair = f"{regime.base_currency}/{regime.quote_currency}"
+    price = _fmt_price(volatility.current_mid, pip_multiplier=volatility.pip_multiplier)
+    spread = "n/a" if volatility.spread_pips is None else f"{volatility.spread_pips:.2f}"
+    atr_pips = "n/a" if volatility.atr_pips is None else f"{volatility.atr_pips:.1f}"
+
+    lines: list[str] = []
+    lines.append("FX Daily Outlook (Not an Event Alert)")
+    lines.append(f"Pair: {pair} | Price: {price}")
+    lines.append("")
+
+    lines.append(f"Macro regime: {regime.regime} | confidence={regime.confidence:.2f}")
+    if regime.drivers:
+        drivers = ", ".join(f"{d.series_id}:{d.direction}" for d in (regime.drivers or [])[:4])
+        lines.append(f"Drivers: {drivers}")
+    if regime.warnings:
+        lines.append("Regime warnings: " + ", ".join(regime.warnings[:4]))
+    lines.append("")
+
+    lines.append(f"Weekly structure: {structure.weekly_bias}")
+    lines.append(
+        "Levels: "
+        f"swing_high={_fmt_price(structure.swing_high, pip_multiplier=volatility.pip_multiplier)} "
+        f"swing_low={_fmt_price(structure.swing_low, pip_multiplier=volatility.pip_multiplier)} "
+        f"mid={_fmt_price(structure.range_mid, pip_multiplier=volatility.pip_multiplier)}"
+    )
+    lines.append("")
+
+    lines.append(f"Volatility snapshot: ATR(14)={atr_pips}p | spread={spread}p")
+    lines.append("")
+
+    if not catalyst.available:
+        lines.append("Calendar: unavailable")
+    else:
+        daily_event = catalyst.daily_outlook_event
+        if daily_event is None:
+            lines.append("No medium/high events in next 7 days")
+        else:
+            lines.append(
+                "Next medium/high event (7d): "
+                f"{daily_event.currency} | {daily_event.name} | {daily_event.impact} | {daily_event.time_local_iso}"
+            )
 
     return "\n".join(lines).strip()
 

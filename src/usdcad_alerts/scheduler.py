@@ -1,4 +1,5 @@
 import hashlib
+import os
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -698,6 +699,9 @@ def _schedule_fx_engine(scheduler: Any) -> None:
         results = run_engine_once()
         notifier = build_notifier_from_env()
         now_utc = datetime.now(timezone.utc)
+        tz_name = os.getenv("TIMEZONE", "America/New_York")
+        now_local = now_utc.astimezone(ZoneInfo(tz_name))
+        date_label = now_local.strftime("%Y-%m-%d")
         dedupe_suppressed_pairs: set[str] = set()
 
         for result in results:
@@ -734,6 +738,24 @@ def _schedule_fx_engine(scheduler: Any) -> None:
                     result.pair,
                     ",".join(result.decision.reasons or []),
                 )
+
+        for result in results:
+            if result.decision.should_daily_outlook and result.decision.daily_outlook_message:
+                dedupe_key = dedupe_ops.build_daily_outlook_key(pair=result.pair, date_label=date_label)
+                window_seconds = int(getattr(fx_thresholds, "DAILY_OUTLOOK_DEDUPE_WINDOW_SECONDS", 86400))
+                decision = dedupe_ops.check_dedupe(
+                    dedupe_key=dedupe_key,
+                    now_utc=now_utc,
+                    window_seconds=window_seconds,
+                )
+                if not decision.should_send:
+                    continue
+                try:
+                    notifier.send(result.decision.daily_outlook_message)
+                    LOGGER.info("FX daily outlook sent: pair=%s", result.pair)
+                    dedupe_ops.mark_sent(dedupe_key=dedupe_key, sent_at_utc=now_utc)
+                except Exception as exc:
+                    LOGGER.warning("FX daily outlook delivery failed: pair=%s err=%s", result.pair, exc)
 
         # Update engine operational health.
         try:
