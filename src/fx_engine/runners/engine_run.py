@@ -246,9 +246,127 @@ if __name__ == "__main__":
         action="store_true",
         help="Simulate post-event evaluation using the most recent past medium/high event per pair.",
     )
+    parser.add_argument(
+        "--from-logs",
+        action="store_true",
+        help="Replay post-event simulation from data/engine_logs/*.jsonl (newest first).",
+    )
+    parser.add_argument(
+        "--simulate-days-back",
+        type=int,
+        default=14,
+        help="How many days of engine logs to scan for post-event simulation (default: 14).",
+    )
     args = parser.parse_args()
 
     if args.simulate_post_event:
+        if args.from_logs:
+            from fx_engine.ops import post_event as post_event_ops
+
+            now_local = datetime.now(ZoneInfo("America/New_York"))
+            days_back = max(1, int(args.simulate_days_back or 14))
+            cutoff_date = now_local.date() - timedelta(days=days_back - 1)
+
+            log_dir = Path("data/engine_logs")
+            log_paths: list[Path] = []
+            if log_dir.exists():
+                for path in sorted(log_dir.glob("*.jsonl")):
+                    try:
+                        log_date = datetime.strptime(path.stem, "%Y-%m-%d").date()
+                    except Exception:
+                        continue
+                    if log_date >= cutoff_date:
+                        log_paths.append(path)
+            log_paths = sorted(log_paths, key=lambda p: p.stem, reverse=True)
+
+            if not log_paths:
+                print(f"No engine logs found in last {days_back} days.")
+            else:
+                ff = ForexFactoryClient()
+                oanda = OandaClient()
+                preferred_by_pair: dict[str, dict] = {}
+                fallback_by_pair: dict[str, dict] = {}
+
+                for path in log_paths:
+                    try:
+                        lines = path.read_text(encoding="utf-8").splitlines()
+                    except Exception:
+                        continue
+                    for line in reversed(lines):
+                        try:
+                            record = json.loads(line)
+                        except Exception:
+                            continue
+                        pair = record.get("pair")
+                        if not pair:
+                            continue
+                        catalyst = record.get("catalyst") or {}
+                        daily_event = catalyst.get("daily_outlook_event")
+                        next_event = catalyst.get("next_event")
+
+                        def is_medium_high(evt: dict | None) -> bool:
+                            if not evt:
+                                return False
+                            return str(evt.get("impact")) in {"high", "medium"}
+
+                        if pair not in preferred_by_pair:
+                            if is_medium_high(daily_event):
+                                preferred_by_pair[pair] = daily_event
+                            elif is_medium_high(next_event):
+                                preferred_by_pair[pair] = next_event
+
+                        if pair not in fallback_by_pair and daily_event:
+                            fallback_by_pair[pair] = daily_event
+
+                    if len(preferred_by_pair) == len(pairs_config.list_instruments()):
+                        break
+
+                for instrument in pairs_config.list_instruments():
+                    payload = preferred_by_pair.get(instrument)
+                    if payload is None:
+                        fallback = fallback_by_pair.get(instrument)
+                        if fallback:
+                            print(
+                                f"[{instrument}] No medium/high events in logs. "
+                                f"Latest daily_outlook_event: {fallback.get('name')} "
+                                f"({fallback.get('currency')}, {fallback.get('impact')}, {fallback.get('time_local_iso')})"
+                            )
+                        else:
+                            print(f"[{instrument}] No usable daily_outlook_event in logs.")
+                        continue
+
+                    try:
+                        event_model = EconomicEvent(**payload)
+                    except Exception:
+                        print(f"[{instrument}] Invalid event payload in logs.")
+                        continue
+
+                    evaluation = post_event_ops.evaluate_post_event(
+                        pair=instrument,
+                        event=event_model,
+                        ff=ff,
+                        oanda=oanda,
+                    )
+                    if evaluation.message:
+                        print(evaluation.message)
+                    else:
+                        surprise = evaluation.surprise
+                        reaction = evaluation.reaction
+                        surprise_text = surprise.status if surprise and surprise.status else (
+                            f"{surprise.surprise:+.2f}" if surprise and surprise.surprise is not None else "n/a"
+                        )
+                        move_text = (
+                            f"{reaction.move_15m_in_atr:.2f} ATR" if reaction and reaction.move_15m_in_atr is not None else "n/a"
+                        )
+                        ret15_text = (
+                            f"{reaction.return_15m_pips:+.1f}p" if reaction and reaction.return_15m_pips is not None else "n/a"
+                        )
+                        print(
+                            f"[{instrument}] POST-EVENT SIM suppressed: reason={evaluation.reason} "
+                            f"surprise={surprise_text} move_15m_in_atr={move_text} return_15m={ret15_text}"
+                        )
+            raise SystemExit(0)
+
         now_et = datetime.now(ZoneInfo("America/New_York"))
         cutoff = now_et - timedelta(days=int(thresholds.DAILY_OUTLOOK_LOOKAHEAD_DAYS))
         ff = ForexFactoryClient()
