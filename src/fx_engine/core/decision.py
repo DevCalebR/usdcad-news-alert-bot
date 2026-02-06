@@ -35,7 +35,7 @@ def should_alert(
     gates["macro_regime_ok"] = regime.regime != "Neutral_transition"
     gates["event_relevance_ok"] = catalyst.relevance_score >= float(catalyst.relevance_threshold)
     gates["spread_ok"] = "spread_wide" not in set(volatility.filters or [])
-    gates["extension_ok"] = "too_extended" not in set(volatility.filters or [])
+    gates["extension_ok"] = not bool(set(volatility.filters or []) & {"too_extended", "extreme_extension"})
     gates["blackout_ok"] = not bool(catalyst.within_blackout_window)
     gates["expectancy_ok"] = True
 
@@ -120,7 +120,10 @@ def should_alert(
     if "spread_ok" in required and not gates["spread_ok"]:
         reasons.append("spread_wide")
     if "extension_ok" in required and not gates["extension_ok"]:
-        reasons.append("too_extended")
+        if "extreme_extension" in set(volatility.filters or []):
+            reasons.append("extreme_extension")
+        else:
+            reasons.append("too_extended")
     if "blackout_ok" in required and not gates["blackout_ok"]:
         reasons.append("within_event_blackout")
 

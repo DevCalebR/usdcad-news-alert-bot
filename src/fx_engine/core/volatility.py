@@ -84,6 +84,8 @@ def compute_volatility_state(
         warnings.append("atr_unavailable")
     if ref_level is None:
         warnings.append("reference_level_unavailable")
+    if ext is not None and ext > 4.0:
+        filters.append("extreme_extension")
     if ext is not None and ext > ext_max:
         filters.append("too_extended")
 
@@ -106,4 +108,3 @@ def compute_volatility_state(
         filters=filters,
         warnings=warnings,
     )
-
