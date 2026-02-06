@@ -178,7 +178,7 @@ def _validate_calendar_html(html: str, *, now_et: datetime | None = None) -> tup
     return not meta["parse_suspect"], meta
 
 
-def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
+def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, dict]:
     cache_age = _cache_age_minutes(CACHE_PATH)
     cached_html = CACHE_PATH.read_text(encoding="utf-8") if CACHE_PATH.exists() else ""
 
@@ -191,7 +191,7 @@ def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
             **extra,
         }
 
-    if _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS) and cached_html:
+    if not force_live and _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS) and cached_html:
         ok, validation = _validate_calendar_html(cached_html)
         if ok:
             return cached_html, cache_meta(False, None, validation)
@@ -479,7 +479,7 @@ def _notify_snapshot_fallback(health_notifier: Any, reason: str, age_minutes: in
 
 
 def fetch_events_usdcad_ff_with_meta(days_ahead: int = 14, health_notifier: Any = None) -> tuple[list[dict], dict]:
-    html, source_meta = _fetch_calendar_html_with_meta()
+    html, source_meta = _fetch_calendar_html_with_meta(force_live=False)
     if not html:
         if source_meta.get("live_fetch_ok") is False:
             snapshot_events, snapshot_age = _load_snapshot()

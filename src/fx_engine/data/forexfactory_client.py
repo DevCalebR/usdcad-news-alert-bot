@@ -119,9 +119,15 @@ def parse_forexfactory_events(
 
 
 class ForexFactoryClient:
-    def fetch_events_with_meta(self, *, days_ahead: int = 7) -> tuple[list[ForexFactoryEvent], dict[str, Any]]:
+    def fetch_events_with_meta(
+        self,
+        *,
+        days_ahead: int = 7,
+        force_live: bool = False,
+        include_past: bool = False,
+    ) -> tuple[list[ForexFactoryEvent], dict[str, Any]]:
         # Reuse the existing ForexFactory fetch+cache logic from the repo.
-        html, source_meta = calendar_ff._fetch_calendar_html_with_meta()
+        html, source_meta = calendar_ff._fetch_calendar_html_with_meta(force_live=force_live)
         if not html:
             return [], {
                 "raw_fetch_ok": False,
@@ -137,7 +143,7 @@ class ForexFactoryClient:
             now_et=now_et,
             days_ahead=days_ahead,
             include_all_day=False,
-            filter_by_window=True,
+            filter_by_window=not include_past,
         )
         if parse_meta.get("parse_error"):
             LOGGER.warning("ForexFactory parse failed: %s", parse_meta.get("parse_error"))

@@ -23,6 +23,10 @@ def build_daily_outlook_key(*, pair: str, date_label: str) -> str:
     return f"daily_outlook|{pair}|{date_label}"
 
 
+def build_post_event_key(*, pair: str, event: EconomicEvent) -> str:
+    return f"post_event|{pair}|{event.currency}|{event.name}|{event.time_local_iso}|{event.impact}"
+
+
 def infer_alert_mode(result: EngineResult) -> str:
     # Must be deterministic and derived only from EngineResult fields.
     if result.decision.should_alert and result.structure.weekly_bias == "neutral":

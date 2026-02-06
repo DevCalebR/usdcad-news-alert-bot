@@ -76,6 +76,61 @@ def _event_id(event: dict, alert_time: datetime, alert_type: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
+def _post_event_job_id(pair: str, event: dict, minutes: int) -> str:
+    raw = f"{pair}|{event.get('currency')}|{event.get('name')}|{event.get('time_local_iso')}|{minutes}"
+    return "fx-post-event-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _send_post_event_alert(pair: str, event_payload: dict) -> None:
+    from datetime import datetime, timezone
+
+    from fx_engine.config import thresholds as fx_thresholds
+    from fx_engine.data.forexfactory_client import ForexFactoryClient
+    from fx_engine.data.oanda_client import OandaClient
+    from fx_engine.models.schemas import EconomicEvent
+    from fx_engine.ops import dedupe as dedupe_ops
+    from fx_engine.ops import post_event as post_event_ops
+
+    notifier = build_notifier_from_env()
+    now_utc = datetime.now(timezone.utc)
+
+    try:
+        event = EconomicEvent(**event_payload)
+    except Exception as exc:
+        LOGGER.warning("Post-event payload invalid: pair=%s err=%s", pair, exc)
+        return
+
+    dedupe_key = dedupe_ops.build_post_event_key(pair=pair, event=event)
+    decision = dedupe_ops.check_dedupe(
+        dedupe_key=dedupe_key,
+        now_utc=now_utc,
+        window_seconds=int(getattr(fx_thresholds, "POST_EVENT_DEDUPE_WINDOW_SECONDS", 604800)),
+    )
+    if not decision.should_send:
+        return
+
+    evaluation = post_event_ops.evaluate_post_event(
+        pair=pair,
+        event=event,
+        ff=ForexFactoryClient(),
+        oanda=OandaClient(),
+    )
+
+    if not evaluation.message:
+        LOGGER.debug(
+            "Post-event suppressed: pair=%s reason=%s",
+            pair,
+            evaluation.reason,
+        )
+        return
+
+    try:
+        notifier.send(evaluation.message)
+        LOGGER.info("Post-event alert sent: pair=%s", pair)
+        dedupe_ops.mark_sent(dedupe_key=dedupe_key, sent_at_utc=now_utc)
+    except Exception as exc:
+        LOGGER.warning("Post-event alert delivery failed: pair=%s err=%s", pair, exc)
+
 def _heartbeat_job_id(time_label: str) -> str:
     return f"heartbeat-{time_label.replace(':', '')}"
 
@@ -756,6 +811,33 @@ def _schedule_fx_engine(scheduler: Any) -> None:
                     dedupe_ops.mark_sent(dedupe_key=dedupe_key, sent_at_utc=now_utc)
                 except Exception as exc:
                     LOGGER.warning("FX daily outlook delivery failed: pair=%s err=%s", result.pair, exc)
+
+        if bool(getattr(fx_thresholds, "POST_EVENT_ENABLED", True)):
+            offsets = list(getattr(fx_thresholds, "POST_EVENT_RECHECK_MINUTES", [2, 20]))
+            for result in results:
+                event = result.catalyst.daily_outlook_event
+                if event is None or event.impact not in {"high", "medium"}:
+                    continue
+                try:
+                    event_time = datetime.fromisoformat(event.time_local_iso)
+                except Exception:
+                    continue
+                if event_time.tzinfo is None:
+                    event_time = event_time.replace(tzinfo=ZoneInfo("America/New_York"))
+                event_time_utc = event_time.astimezone(timezone.utc)
+                for minutes in offsets:
+                    run_time = event_time_utc + timedelta(minutes=int(minutes))
+                    if run_time <= now_utc:
+                        continue
+                    job_id = _post_event_job_id(result.pair, event.model_dump(), int(minutes))
+                    scheduler.add_job(
+                        _send_post_event_alert,
+                        id=job_id,
+                        trigger="date",
+                        run_date=run_time,
+                        args=[result.pair, event.model_dump()],
+                        replace_existing=True,
+                    )
 
         # Update engine operational health.
         try:
