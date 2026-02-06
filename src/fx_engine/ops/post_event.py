@@ -64,12 +64,20 @@ def evaluate_post_event(
     surprise = _compute_surprise(actual=actual, forecast=forecast)
 
     pair_cfg = pairs_config.get_pair_config(pair)
-    reaction = _measure_reaction(
+    reaction, reaction_reason = _measure_reaction(
         oanda=oanda,
         pair=pair,
         event_time=event_time,
         pip_multiplier=int(pair_cfg.pip_multiplier),
     )
+
+    if reaction_reason in {"too_early", "window_invalid"}:
+        return PostEventEvaluation(
+            message=None,
+            reason=reaction_reason,
+            surprise=surprise,
+            reaction=reaction,
+        )
 
     move_in_atr = reaction.move_15m_in_atr if reaction is not None else None
     if move_in_atr is None:
@@ -197,17 +205,43 @@ def _measure_reaction(
     pair: str,
     event_time: datetime,
     pip_multiplier: int,
-) -> ReactionMetrics:
+) -> tuple[ReactionMetrics, str | None]:
     event_time_utc = event_time.astimezone(timezone.utc)
-    since = event_time_utc - timedelta(minutes=10)
+    now_utc = datetime.now(timezone.utc)
+
+    offsets = list(getattr(thresholds, "POST_EVENT_RECHECK_MINUTES", [2]))
+    min_offset = min((int(v) for v in offsets if v is not None), default=0)
+    if now_utc < (event_time_utc + timedelta(minutes=min_offset)):
+        LOGGER.info(
+            "Post-event too early; skipping OANDA fetch: pair=%s event_time=%s now=%s",
+            pair,
+            event_time_utc.isoformat(),
+            now_utc.isoformat(),
+        )
+        return ReactionMetrics(None, None, None, None), "too_early"
+
+    from_utc = event_time_utc - timedelta(minutes=10)
+    to_utc = event_time_utc + timedelta(minutes=20)
+    from_utc = min(from_utc, now_utc - timedelta(minutes=1))
+    to_utc = min(to_utc, now_utc)
+    if from_utc >= to_utc:
+        LOGGER.debug(
+            "Post-event window invalid; skipping OANDA fetch: pair=%s from=%s to=%s",
+            pair,
+            from_utc.isoformat(),
+            to_utc.isoformat(),
+        )
+        return ReactionMetrics(None, None, None, None), "window_invalid"
+
+    since = from_utc
     try:
         candles = oanda.get_candles(pair, "M5", count=12, since=since)
     except Exception as exc:
         LOGGER.warning("Post-event OANDA M5 fetch failed: %s", exc)
-        return ReactionMetrics(None, None, None, None)
+        return ReactionMetrics(None, None, None, None), "reaction_unavailable"
 
     if not candles:
-        return ReactionMetrics(None, None, None, None)
+        return ReactionMetrics(None, None, None, None), "reaction_unavailable"
 
     candles_sorted = sorted(candles, key=lambda c: c.time)
     base_candidates = [c for c in candles_sorted if c.time <= event_time_utc]
@@ -223,7 +257,7 @@ def _measure_reaction(
     close_15m = first_after(event_time_utc + timedelta(minutes=15))
 
     if close_5m is None or close_15m is None:
-        return ReactionMetrics(None, None, None, None)
+        return ReactionMetrics(None, None, None, None), "reaction_unavailable"
 
     ret_5m = (close_5m - base.close) * pip_multiplier
     ret_15m = (close_15m - base.close) * pip_multiplier
@@ -239,7 +273,43 @@ def _measure_reaction(
         return_15m_pips=ret_15m,
         move_15m_in_atr=move_15m_in_atr,
         direction=direction,
+    ), None
+
+
+def sanity_check_post_event_guardrails() -> dict[str, object]:
+    class _StubOanda:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        def get_candles(self, instrument, granularity, count, *, since=None, price="M"):
+            self.calls.append((instrument, granularity, count, since, price))
+            return []
+
+    now_utc = datetime.now(timezone.utc)
+    future_event = now_utc + timedelta(minutes=10)
+    stub_future = _StubOanda()
+    _, future_reason = _measure_reaction(
+        oanda=stub_future,
+        pair="USD_CAD",
+        event_time=future_event,
+        pip_multiplier=10000,
     )
+
+    past_event = now_utc - timedelta(minutes=30)
+    stub_past = _StubOanda()
+    _, past_reason = _measure_reaction(
+        oanda=stub_past,
+        pair="USD_CAD",
+        event_time=past_event,
+        pip_multiplier=10000,
+    )
+
+    return {
+        "future_reason": future_reason,
+        "future_oanda_called": bool(stub_future.calls),
+        "past_reason": past_reason,
+        "past_oanda_called": bool(stub_past.calls),
+    }
 
 
 def _fetch_atr_pips(*, oanda: OandaClient, pair: str, pip_multiplier: int) -> float | None:

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,7 @@ from fx_engine.models.schemas import (
     CatalystState,
     DecisionState,
     EngineResult,
+    EconomicEvent,
     RegimeState,
     StructureState,
     VolatilityState,
@@ -238,7 +240,87 @@ def run_engine_once(pairs: list[str] | None = None) -> list[EngineResult]:
 
 
 if __name__ == "__main__":
-    # Local debugging entrypoint (stdout prints only).
-    for r in run_engine_once():
-        print(r.model_dump_json(indent=2))
+    parser = argparse.ArgumentParser(description="FX engine runner")
+    parser.add_argument(
+        "--simulate-post-event",
+        action="store_true",
+        help="Simulate post-event evaluation using the most recent past medium/high event per pair.",
+    )
+    args = parser.parse_args()
 
+    if args.simulate_post_event:
+        now_et = datetime.now(ZoneInfo("America/New_York"))
+        cutoff = now_et - timedelta(days=int(thresholds.DAILY_OUTLOOK_LOOKAHEAD_DAYS))
+        ff = ForexFactoryClient()
+        oanda = OandaClient()
+        events, _ = ff.fetch_events_with_meta(
+            days_ahead=int(thresholds.DAILY_OUTLOOK_LOOKAHEAD_DAYS),
+            force_live=True,
+            include_past=True,
+        )
+
+        def impact_label(importance: int) -> str:
+            if int(importance or 0) >= 3:
+                return "high"
+            if int(importance or 0) >= 2:
+                return "medium"
+            return "low"
+
+        from fx_engine.ops import post_event as post_event_ops
+
+        for instrument in pairs_config.list_instruments():
+            try:
+                base, quote = _parse_instrument(instrument)
+            except Exception:
+                continue
+
+            relevant = [
+                e
+                for e in events
+                if e.currency in {base, quote}
+                and e.datetime_et is not None
+                and cutoff <= e.datetime_et <= now_et
+                and int(e.importance or 0) >= 2
+            ]
+            if not relevant:
+                print(f"[{instrument}] No past medium/high events in last {thresholds.DAILY_OUTLOOK_LOOKAHEAD_DAYS} days.")
+                continue
+
+            recent = sorted(relevant, key=lambda e: e.datetime_et)[-1]
+            event_model = EconomicEvent(
+                name=recent.name,
+                currency=recent.currency,
+                impact=impact_label(recent.importance),
+                time_local_iso=recent.datetime_et.isoformat(),
+                forecast=recent.forecast,
+                previous=recent.previous,
+                actual=recent.actual,
+            )
+            evaluation = post_event_ops.evaluate_post_event(
+                pair=instrument,
+                event=event_model,
+                ff=ff,
+                oanda=oanda,
+            )
+            if evaluation.message:
+                print(evaluation.message)
+            else:
+                surprise = evaluation.surprise
+                reaction = evaluation.reaction
+                surprise_text = surprise.status if surprise and surprise.status else (
+                    f"{surprise.surprise:+.2f}" if surprise and surprise.surprise is not None else "n/a"
+                )
+                move_text = (
+                    f"{reaction.move_15m_in_atr:.2f} ATR" if reaction and reaction.move_15m_in_atr is not None else "n/a"
+                )
+                ret15_text = (
+                    f"{reaction.return_15m_pips:+.1f}p" if reaction and reaction.return_15m_pips is not None else "n/a"
+                )
+                print(
+                    f"[{instrument}] POST-EVENT SIM suppressed: reason={evaluation.reason} "
+                    f"surprise={surprise_text} move_15m_in_atr={move_text} return_15m={ret15_text}"
+                )
+    else:
+        # Local debugging entrypoint (stdout prints only).
+        for r in run_engine_once():
+            print(r.model_dump_json(indent=2))
