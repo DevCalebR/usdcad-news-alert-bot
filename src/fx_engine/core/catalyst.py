@@ -83,6 +83,58 @@ def _select_next_preferred_impact_event(
     return SelectedEvent(event=best, impact=_impact_from_importance(best.importance))
 
 
+def _select_best_relevance_event(
+    events: list[ForexFactoryEvent],
+    *,
+    base_currency: str,
+    quote_currency: str,
+    lookahead_hours: int,
+    now_et: datetime,
+    regime: RegimeState,
+    pair_cfg: pairs_config.PairConfig,
+) -> tuple[SelectedEvent, float] | None:
+    cutoff = now_et + timedelta(hours=lookahead_hours)
+    best: SelectedEvent | None = None
+    best_score: float | None = None
+
+    for event in events:
+        if event.currency not in {base_currency, quote_currency}:
+            continue
+        if event.datetime_et is None:
+            continue
+        if not (now_et <= event.datetime_et <= cutoff):
+            continue
+
+        impact = _impact_from_importance(event.importance)
+        score = score_relevance(
+            event=event,
+            impact=impact,
+            regime=regime,
+            base_currency=base_currency,
+            quote_currency=quote_currency,
+            pair_cfg=pair_cfg,
+        )
+
+        if best is None:
+            best = SelectedEvent(event=event, impact=impact)
+            best_score = float(score)
+            continue
+
+        if score > (best_score or 0.0):
+            best = SelectedEvent(event=event, impact=impact)
+            best_score = float(score)
+            continue
+
+        if score == best_score and event.datetime_et < best.event.datetime_et:
+            best = SelectedEvent(event=event, impact=impact)
+            best_score = float(score)
+
+    if best is None or best_score is None:
+        return None
+
+    return best, float(best_score)
+
+
 def _keyword_match_boost(
     *,
     event_name: str,
@@ -97,7 +149,7 @@ def _keyword_match_boost(
     for kw in keywords:
         if kw and str(kw).lower() in hay:
             boost += thresholds.KEYWORD_BOOST
-    return boost
+    return min(boost, 0.30)
 
 
 def score_relevance(
@@ -217,6 +269,32 @@ def compute_catalyst_state(
         lookahead_hours=lookahead,
         now_et=now_et,
     )
+
+    info_event_model: EconomicEvent | None = None
+    info_score: float | None = None
+    info_tte: int | None = None
+    info_pick = _select_best_relevance_event(
+        events,
+        base_currency=base_currency,
+        quote_currency=quote_currency,
+        lookahead_hours=lookahead,
+        now_et=now_et,
+        regime=regime,
+        pair_cfg=pair_cfg,
+    )
+    if info_pick is not None:
+        info_selected, info_score = info_pick
+        info_tte = int((info_selected.event.datetime_et - now_et).total_seconds() / 60.0)
+        info_event_model = EconomicEvent(
+            name=info_selected.event.name,
+            currency=info_selected.event.currency,
+            impact=info_selected.impact,
+            time_local_iso=info_selected.event.datetime_et.isoformat(),
+            forecast=info_selected.event.forecast,
+            previous=info_selected.event.previous,
+            actual=info_selected.event.actual,
+        )
+
     if selected is None:
         warnings: list[str] = []
         try:
@@ -235,6 +313,9 @@ def compute_catalyst_state(
             next_event=None,
             relevance_score=0.0,
             time_to_event_minutes=None,
+            info_event=info_event_model,
+            info_relevance_score=info_score,
+            info_time_to_event_minutes=info_tte,
             blackout_pre_minutes=0,
             blackout_post_minutes=0,
             within_blackout_window=False,
@@ -277,6 +358,9 @@ def compute_catalyst_state(
         next_event=event_model,
         relevance_score=score,
         time_to_event_minutes=tte,
+        info_event=info_event_model,
+        info_relevance_score=info_score,
+        info_time_to_event_minutes=info_tte,
         blackout_pre_minutes=pre,
         blackout_post_minutes=post,
         within_blackout_window=within,

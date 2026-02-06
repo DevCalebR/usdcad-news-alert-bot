@@ -95,6 +95,11 @@ class CatalystState(FxBaseModel):
     relevance_score: float = 0.0
     time_to_event_minutes: int | None = None
 
+    # INFO-tier selection (may differ from trade-bias next_event)
+    info_event: EconomicEvent | None = None
+    info_relevance_score: float | None = None
+    info_time_to_event_minutes: int | None = None
+
     blackout_pre_minutes: int = 0
     blackout_post_minutes: int = 0
     within_blackout_window: bool = False

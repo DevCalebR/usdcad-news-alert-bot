@@ -11,6 +11,26 @@ from fx_engine.models.schemas import (
 )
 from fx_engine.ops.expectancy import match_expectancy
 
+_INFO_SPEAKER_KEYWORDS = (
+    "powell",
+    "waller",
+    "lagarde",
+    "bailey",
+    "ueda",
+    "boe",
+    "ecb",
+    "fed",
+    "boj",
+    "boc",
+)
+
+
+def _info_event_matches_speaker_keyword(event_name: str | None) -> bool:
+    if not event_name:
+        return False
+    hay = event_name.lower()
+    return any(keyword in hay for keyword in _INFO_SPEAKER_KEYWORDS)
+
 
 def should_alert(
     *,
@@ -150,15 +170,28 @@ def should_alert(
     should_info_alert = False
     info_message: str | None = None
 
+    info_event = catalyst.info_event or catalyst.next_event
+    info_score = (
+        catalyst.info_relevance_score
+        if catalyst.info_relevance_score is not None
+        else catalyst.relevance_score
+    )
+    info_tte = (
+        catalyst.info_time_to_event_minutes
+        if catalyst.info_time_to_event_minutes is not None
+        else catalyst.time_to_event_minutes
+    )
+
     if (
         bool(catalyst.available)
-        and catalyst.next_event is not None
+        and info_event is not None
+        and info_tte is not None
+        and int(info_tte) <= 72 * 60
         and (
-            catalyst.next_event.impact in {"high", "medium"}
-            or float(catalyst.relevance_score) >= 0.20
+            info_event.impact in {"high", "medium"}
+            or float(info_score) >= 0.50
+            or _info_event_matches_speaker_keyword(info_event.name)
         )
-        and catalyst.time_to_event_minutes is not None
-        and int(catalyst.time_to_event_minutes) <= 72 * 60
     ):
         should_info_alert = True
         if not gates.get("spread_ok", True):
@@ -311,14 +344,24 @@ def format_info_message(
     lines.append("")
 
     # Event
-    e = catalyst.next_event
-    tte = "n/a" if catalyst.time_to_event_minutes is None else f"{catalyst.time_to_event_minutes}m"
+    e = catalyst.info_event or catalyst.next_event
+    tte_minutes = (
+        catalyst.info_time_to_event_minutes
+        if catalyst.info_time_to_event_minutes is not None
+        else catalyst.time_to_event_minutes
+    )
+    tte = "n/a" if tte_minutes is None else f"{tte_minutes}m"
     if e is not None:
         lines.append(
             "Next event: "
             f"{e.currency} | {e.name} | {e.impact} | {e.time_local_iso} | TTE={tte}"
         )
-    lines.append(f"Relevance score: {catalyst.relevance_score:.2f} (threshold={catalyst.relevance_threshold:.2f})")
+    score = (
+        catalyst.info_relevance_score
+        if catalyst.info_relevance_score is not None
+        else catalyst.relevance_score
+    )
+    lines.append(f"Relevance score: {score:.2f} (threshold={catalyst.relevance_threshold:.2f})")
     lines.append("")
 
     # Structure
