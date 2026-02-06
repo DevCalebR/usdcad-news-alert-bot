@@ -13,15 +13,21 @@ from fx_engine.ops.expectancy import match_expectancy
 
 _INFO_SPEAKER_KEYWORDS = (
     "powell",
-    "waller",
+    "fed chair",
+    "fomc chair",
     "lagarde",
+    "ecb president",
     "bailey",
+    "boe governor",
+    "boe gov",
+    "bank of england governor",
     "ueda",
-    "boe",
-    "ecb",
-    "fed",
-    "boj",
-    "boc",
+    "boj governor",
+    "boj gov",
+    "bank of japan governor",
+    "boc governor",
+    "boc gov",
+    "bank of canada governor",
 )
 
 
@@ -182,16 +188,24 @@ def should_alert(
         else catalyst.time_to_event_minutes
     )
 
+    info_condition = False
+    if info_event is not None and info_tte is not None:
+        if info_event.impact == "low":
+            tier1 = _info_event_matches_speaker_keyword(info_event.name)
+            info_condition = float(info_score) >= 0.65 or (tier1 and int(info_tte) <= 36 * 60)
+        else:
+            info_condition = (
+                info_event.impact in {"high", "medium"}
+                or float(info_score) >= 0.50
+                or _info_event_matches_speaker_keyword(info_event.name)
+            )
+
     if (
         bool(catalyst.available)
         and info_event is not None
         and info_tte is not None
         and int(info_tte) <= 72 * 60
-        and (
-            info_event.impact in {"high", "medium"}
-            or float(info_score) >= 0.50
-            or _info_event_matches_speaker_keyword(info_event.name)
-        )
+        and info_condition
     ):
         should_info_alert = True
         if not gates.get("spread_ok", True):

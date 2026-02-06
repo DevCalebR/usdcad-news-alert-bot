@@ -96,6 +96,8 @@ def _select_best_relevance_event(
     cutoff = now_et + timedelta(hours=lookahead_hours)
     best: SelectedEvent | None = None
     best_score: float | None = None
+    best_rank: int | None = None
+    impact_rank = {"high": 3, "medium": 2, "low": 1}
 
     for event in events:
         if event.currency not in {base_currency, quote_currency}:
@@ -106,6 +108,7 @@ def _select_best_relevance_event(
             continue
 
         impact = _impact_from_importance(event.importance)
+        rank = impact_rank.get(impact, 0)
         score = score_relevance(
             event=event,
             impact=impact,
@@ -118,16 +121,25 @@ def _select_best_relevance_event(
         if best is None:
             best = SelectedEvent(event=event, impact=impact)
             best_score = float(score)
+            best_rank = rank
             continue
 
-        if score > (best_score or 0.0):
+        if rank > (best_rank or 0):
             best = SelectedEvent(event=event, impact=impact)
             best_score = float(score)
+            best_rank = rank
             continue
 
-        if score == best_score and event.datetime_et < best.event.datetime_et:
-            best = SelectedEvent(event=event, impact=impact)
-            best_score = float(score)
+        if rank == best_rank:
+            if score > (best_score or 0.0):
+                best = SelectedEvent(event=event, impact=impact)
+                best_score = float(score)
+                best_rank = rank
+                continue
+            if score == best_score and event.datetime_et < best.event.datetime_et:
+                best = SelectedEvent(event=event, impact=impact)
+                best_score = float(score)
+                best_rank = rank
 
     if best is None or best_score is None:
         return None
