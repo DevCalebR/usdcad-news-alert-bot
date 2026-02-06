@@ -158,7 +158,7 @@ def should_alert(
             or float(catalyst.relevance_score) >= 0.20
         )
         and catalyst.time_to_event_minutes is not None
-        and int(catalyst.time_to_event_minutes) <= 24 * 60
+        and int(catalyst.time_to_event_minutes) <= 48 * 60
     ):
         should_info_alert = True
         if not gates.get("spread_ok", True):
