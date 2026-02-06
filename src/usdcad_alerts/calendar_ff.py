@@ -57,7 +57,8 @@ def _cache_age_minutes(path: Path) -> int | None:
     return max(0, age_seconds // 60)
 
 
-def _fetch_calendar_html_live() -> str:
+def _fetch_calendar_html_live(url: str | None = None) -> tuple[str, int | None, str | None]:
+    target_url = url or FF_CALENDAR_URL
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -68,13 +69,13 @@ def _fetch_calendar_html_live() -> str:
     backoffs = [0.5, 1.0, 2.0]
     for attempt in range(len(backoffs) + 1):
         try:
-            response = requests.get(FF_CALENDAR_URL, headers=headers, timeout=15)
+            response = requests.get(target_url, headers=headers, timeout=15)
         except requests.RequestException as exc:
             if attempt < len(backoffs):
                 time.sleep(backoffs[attempt])
                 continue
             LOGGER.warning("ForexFactory request failed after retries: %s", exc)
-            return ""
+            return "", None, None
 
         status = response.status_code
         if status == 429 or status >= 500:
@@ -82,50 +83,181 @@ def _fetch_calendar_html_live() -> str:
                 time.sleep(backoffs[attempt])
                 continue
             LOGGER.warning("ForexFactory request failed after retries (HTTP %s).", status)
-            return ""
+            return "", status, str(getattr(response, "url", "") or "")
         if status < 200 or status >= 300:
             LOGGER.warning("ForexFactory request failed with HTTP %s.", status)
-            return ""
+            return "", status, str(getattr(response, "url", "") or "")
 
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CACHE_PATH.write_text(response.text, encoding="utf-8")
-        return response.text
+        return response.text, status, str(getattr(response, "url", "") or "")
 
     LOGGER.warning("ForexFactory request failed after retries.")
-    return ""
+    return "", None, None
+
+
+def _write_calendar_cache(html: str) -> None:
+    try:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_PATH.write_text(html, encoding="utf-8")
+    except Exception as exc:
+        LOGGER.warning("Failed writing ForexFactory cache: %s", exc)
+
+
+def _validate_calendar_html(html: str, *, now_et: datetime | None = None) -> tuple[bool, dict]:
+    meta: dict[str, Any] = {
+        "parse_suspect": False,
+        "parsed_event_count": 0,
+        "upcoming_7d_count": 0,
+        "calendar_marker_present": False,
+        "min_event_time_iso": None,
+        "max_event_time_iso": None,
+        "time_parse_fail_count": None,
+        "validation_errors": [],
+    }
+    if not html:
+        meta["parse_suspect"] = True
+        meta["validation_errors"].append("empty_html")
+        return False, meta
+
+    if "calendar__table" in html or "calendar__row" in html:
+        meta["calendar_marker_present"] = True
+    else:
+        meta["parse_suspect"] = True
+        meta["validation_errors"].append("missing_calendar_marker")
+        return False, meta
+
+    if now_et is None:
+        now_et = datetime.now(ET_TZ)
+    cutoff = now_et + timedelta(days=7)
+
+    try:
+        from fx_engine.data.forexfactory_client import parse_forexfactory_events
+    except Exception as exc:
+        meta["parse_suspect"] = True
+        meta["validation_errors"].append(f"parser_import_failed:{exc}")
+        return False, meta
+
+    events, parse_meta = parse_forexfactory_events(
+        html,
+        now_et=now_et,
+        days_ahead=7,
+        include_all_day=True,
+        filter_by_window=False,
+    )
+    meta["parsed_event_count"] = len(events)
+    meta["time_parse_fail_count"] = parse_meta.get("time_parse_fail_count")
+
+    parse_error = parse_meta.get("parse_error")
+    if parse_error:
+        meta["parse_suspect"] = True
+        meta["validation_errors"].append(f"parse_error:{parse_error}")
+        return False, meta
+
+    if events:
+        times = [e.datetime_et for e in events if e.datetime_et is not None]
+        if times:
+            meta["min_event_time_iso"] = min(times).isoformat()
+            meta["max_event_time_iso"] = max(times).isoformat()
+
+    cutoff = now_et + timedelta(days=7)
+
+    upcoming_7d = 0
+    for e in events:
+        if e.datetime_et is None:
+            continue
+        if now_et <= e.datetime_et <= cutoff:
+            upcoming_7d += 1
+    meta["upcoming_7d_count"] = upcoming_7d
+
+    if meta["parsed_event_count"] < 10:
+        meta["parse_suspect"] = True
+        meta["validation_errors"].append(f"low_event_count:{meta['parsed_event_count']}")
+    if upcoming_7d == 0:
+        meta["parse_suspect"] = True
+        meta["validation_errors"].append("no_events_next_7d")
+
+    return not meta["parse_suspect"], meta
 
 
 def _fetch_calendar_html_with_meta() -> tuple[str, dict]:
     cache_age = _cache_age_minutes(CACHE_PATH)
-    if _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS):
-        return CACHE_PATH.read_text(encoding="utf-8"), {
+    cached_html = CACHE_PATH.read_text(encoding="utf-8") if CACHE_PATH.exists() else ""
+
+    def cache_meta(cache_stale: bool, live_fetch_ok: bool | None, extra: dict) -> dict:
+        return {
             "calendar_source": "cache",
             "calendar_source_age_minutes": cache_age,
-            "cache_stale": False,
-            "live_fetch_ok": None,
+            "cache_stale": cache_stale,
+            "live_fetch_ok": live_fetch_ok,
+            **extra,
         }
 
-    html = _fetch_calendar_html_live()
-    if html:
-        return html, {
+    if _cache_is_fresh(CACHE_PATH, CACHE_TTL_SECONDS) and cached_html:
+        ok, validation = _validate_calendar_html(cached_html)
+        if ok:
+            return cached_html, cache_meta(False, None, validation)
+        # Cache is fresh but suspect; try live to recover.
+
+    live_html, live_status, live_url = _fetch_calendar_html_live()
+    if live_html:
+        ok, validation = _validate_calendar_html(live_html)
+        if not ok and "no_events_next_7d" in set(validation.get("validation_errors") or []):
+            next_url = f"{FF_CALENDAR_URL}?week=next"
+            next_html, next_status, next_final_url = _fetch_calendar_html_live(next_url)
+            if next_html:
+                next_ok, next_validation = _validate_calendar_html(next_html)
+                next_meta = {
+                    "calendar_source": "live_next_week",
+                    "calendar_source_age_minutes": 0,
+                    "cache_stale": False,
+                    "live_fetch_ok": True,
+                    "live_http_status": next_status,
+                    "live_final_url": next_final_url,
+                    **next_validation,
+                }
+                if next_ok:
+                    _write_calendar_cache(next_html)
+                    return next_html, next_meta
+        live_meta = {
             "calendar_source": "live",
             "calendar_source_age_minutes": 0,
             "cache_stale": False,
             "live_fetch_ok": True,
+            "live_http_status": live_status,
+            "live_final_url": live_url,
+            **validation,
+        }
+        if ok:
+            _write_calendar_cache(live_html)
+            return live_html, live_meta
+        # Validation failed: do not overwrite cache, return last-known-good cache content if present.
+        if cached_html:
+            validation["parse_suspect"] = True
+            return cached_html, cache_meta(True, True, validation)
+        return "", {
+            "calendar_source": "unavailable",
+            "calendar_source_age_minutes": None,
+            "cache_stale": False,
+            "live_fetch_ok": True,
+            "live_http_status": live_status,
+            "live_final_url": live_url,
+            **validation,
         }
 
-    if CACHE_PATH.exists():
-        return CACHE_PATH.read_text(encoding="utf-8"), {
-            "calendar_source": "cache",
-            "calendar_source_age_minutes": cache_age,
-            "cache_stale": True,
-            "live_fetch_ok": False,
-        }
+    if cached_html:
+        ok, validation = _validate_calendar_html(cached_html)
+        if not ok:
+            validation["parse_suspect"] = True
+        return cached_html, cache_meta(True, False, validation)
+
     return "", {
         "calendar_source": "unavailable",
         "calendar_source_age_minutes": None,
         "cache_stale": False,
         "live_fetch_ok": False,
+        "live_http_status": live_status,
+        "live_final_url": live_url,
+        "parse_suspect": True,
+        "validation_errors": ["live_fetch_failed"],
     }
 
 
