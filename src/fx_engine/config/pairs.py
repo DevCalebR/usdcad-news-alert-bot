@@ -24,10 +24,42 @@ class PairConfig:
 
 # Initial supported pairs. Add more pairs here (no engine code changes required).
 PAIRS: dict[str, PairConfig] = {
-    "USD_JPY": PairConfig(instrument="USD_JPY", pip_multiplier=100, max_spread_pips=4.0),
-    "USD_CAD": PairConfig(instrument="USD_CAD", pip_multiplier=10000, max_spread_pips=5.0),
-    "EUR_USD": PairConfig(instrument="EUR_USD", pip_multiplier=10000, max_spread_pips=3.0),
-    "GBP_USD": PairConfig(instrument="GBP_USD", pip_multiplier=10000, max_spread_pips=5.0),
+    "USD_JPY": PairConfig(
+        instrument="USD_JPY",
+        pip_multiplier=100,
+        max_spread_pips=5.0,
+        extra_event_keywords={
+            "USD": ["CPI", "Core CPI", "PCE", "NFP", "Non-Farm", "Employment", "GDP", "Retail Sales", "FOMC", "Rate Decision"],
+            "JPY": ["CPI", "BoJ", "Rate Decision", "GDP", "Tankan", "Employment", "Unemployment", "Retail Sales"],
+        },
+    ),
+    "USD_CAD": PairConfig(
+        instrument="USD_CAD",
+        pip_multiplier=10000,
+        max_spread_pips=6.0,
+        extra_event_keywords={
+            "USD": ["CPI", "Core CPI", "PCE", "NFP", "Non-Farm", "Employment", "GDP", "Retail Sales", "FOMC", "Rate Decision"],
+            "CAD": ["CPI", "BoC", "Rate Decision", "Employment", "GDP", "Retail Sales", "Trade Balance", "Unemployment", "Ivey PMI"],
+        },
+    ),
+    "EUR_USD": PairConfig(
+        instrument="EUR_USD",
+        pip_multiplier=10000,
+        max_spread_pips=4.0,
+        extra_event_keywords={
+            "EUR": ["CPI", "HICP", "ECB", "Rate Decision", "Press Conf", "PMI", "GDP", "Unemployment", "Retail Sales"],
+            "USD": ["CPI", "Core CPI", "PCE", "NFP", "Non-Farm", "Employment", "GDP", "Retail Sales", "FOMC", "Rate Decision"],
+        },
+    ),
+    "GBP_USD": PairConfig(
+        instrument="GBP_USD",
+        pip_multiplier=10000,
+        max_spread_pips=6.0,
+        extra_event_keywords={
+            "GBP": ["CPI", "BoE", "Rate Decision", "Press Conf", "GDP", "Employment", "Retail Sales", "PMI", "Unemployment"],
+            "USD": ["CPI", "Core CPI", "PCE", "NFP", "Non-Farm", "Employment", "GDP", "Retail Sales", "FOMC", "Rate Decision"],
+        },
+    ),
 }
 
 

@@ -68,10 +68,11 @@ def _keyword_match_boost(
     extra = (pair_cfg.extra_event_keywords or {}).get(currency, [])
     keywords.extend(list(extra or []))
     hay = (event_name or "").lower()
+    boost = 0.0
     for kw in keywords:
         if kw and str(kw).lower() in hay:
-            return thresholds.KEYWORD_BOOST
-    return 0.0
+            boost += thresholds.KEYWORD_BOOST
+    return boost
 
 
 def score_relevance(
@@ -147,6 +148,7 @@ def compute_catalyst_state(
         )
 
     raw_ok = bool(meta.get("raw_fetch_ok", True))
+    parse_suspect = bool(meta.get("parse_suspect", False))
     source = str(meta.get("calendar_source") or meta.get("calendar_source", "unknown"))
     age = meta.get("calendar_source_age_minutes")
     if age is not None:
@@ -154,6 +156,20 @@ def compute_catalyst_state(
             age = int(age)
         except Exception:
             age = None
+
+    if parse_suspect or not events:
+        return CatalystState(
+            available=False,
+            error="calendar_parse_suspect",
+            calendar_source=source,
+            calendar_source_age_minutes=age,
+            lookahead_hours=lookahead,
+            relevance_threshold=thresh,
+            next_event=None,
+            relevance_score=0.0,
+            within_blackout_window=False,
+            warnings=["calendar_parse_suspect"],
+        )
 
     if not raw_ok or source == "unavailable":
         return CatalystState(

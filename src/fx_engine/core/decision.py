@@ -146,7 +146,55 @@ def should_alert(
     else:
         message = None
 
-    return DecisionState(should_alert=ok, reasons=reasons, gates=gates, telegram_message=message)
+    info_reasons: list[str] = []
+    should_info_alert = False
+    info_message: str | None = None
+
+    if (
+        bool(catalyst.available)
+        and catalyst.next_event is not None
+        and (
+            catalyst.next_event.impact in {"high", "medium"}
+            or float(catalyst.relevance_score) >= 0.20
+        )
+        and catalyst.time_to_event_minutes is not None
+        and int(catalyst.time_to_event_minutes) <= 24 * 60
+    ):
+        should_info_alert = True
+        if not gates.get("spread_ok", True):
+            info_reasons.append("spread_wide")
+        if not gates.get("extension_ok", True):
+            if "extreme_extension" in set(volatility.filters or []):
+                info_reasons.append("extreme_extension")
+            else:
+                info_reasons.append("too_extended")
+        if not gates.get("weekly_bias_ok", True):
+            if range_mode:
+                missing_inputs = range_prox is None or range_prox.dist_high_atr is None or range_prox.dist_low_atr is None
+                if missing_inputs:
+                    info_reasons.append("range_mode_missing_levels")
+                else:
+                    info_reasons.append("range_mode_not_near_edge")
+            else:
+                info_reasons.append("weekly_bias_neutral")
+
+        info_message = format_info_message(
+            regime=regime,
+            structure=structure,
+            catalyst=catalyst,
+            volatility=volatility,
+            info_reasons=info_reasons,
+        )
+
+    return DecisionState(
+        should_alert=ok,
+        reasons=reasons,
+        gates=gates,
+        telegram_message=message,
+        should_info_alert=should_info_alert,
+        info_reasons=info_reasons,
+        info_message=info_message,
+    )
 
 
 def _price_decimals(pip_multiplier: int) -> int:
@@ -240,6 +288,54 @@ def format_telegram_message(
     lines.append(f"- Extension stays <= {volatility.extension_atr_max:.2f} ATR.")
     if catalyst.next_event is not None:
         lines.append("- Avoid the event blackout window.")
+
+    return "\n".join(lines).strip()
+
+
+def format_info_message(
+    *,
+    regime: RegimeState,
+    structure: StructureState,
+    catalyst: CatalystState,
+    volatility: VolatilityState,
+    info_reasons: list[str],
+) -> str:
+    pair = f"{regime.base_currency}/{regime.quote_currency}"
+    price = _fmt_price(volatility.current_mid, pip_multiplier=volatility.pip_multiplier)
+    spread = "n/a" if volatility.spread_pips is None else f"{volatility.spread_pips:.2f}"
+    atr_pips = "n/a" if volatility.atr_pips is None else f"{volatility.atr_pips:.1f}"
+
+    lines: list[str] = []
+    lines.append("FX INFO Alert (Event Risk Watch, Not a Trade Call)")
+    lines.append(f"Pair: {pair} | Price: {price}")
+    lines.append("")
+
+    # Event
+    e = catalyst.next_event
+    tte = "n/a" if catalyst.time_to_event_minutes is None else f"{catalyst.time_to_event_minutes}m"
+    if e is not None:
+        lines.append(
+            "Next event: "
+            f"{e.currency} | {e.name} | {e.impact} | {e.time_local_iso} | TTE={tte}"
+        )
+    lines.append(f"Relevance score: {catalyst.relevance_score:.2f} (threshold={catalyst.relevance_threshold:.2f})")
+    lines.append("")
+
+    # Structure
+    lines.append(f"Weekly structure: {structure.weekly_bias}")
+    lines.append(
+        "Levels: "
+        f"swing_high={_fmt_price(structure.swing_high, pip_multiplier=volatility.pip_multiplier)} "
+        f"swing_low={_fmt_price(structure.swing_low, pip_multiplier=volatility.pip_multiplier)} "
+        f"mid={_fmt_price(structure.range_mid, pip_multiplier=volatility.pip_multiplier)}"
+    )
+    lines.append("")
+
+    # Volatility
+    lines.append(f"Volatility: ATR(14)={atr_pips}p | spread={spread}p")
+
+    if info_reasons:
+        lines.append("Warnings: " + ", ".join(info_reasons))
 
     return "\n".join(lines).strip()
 

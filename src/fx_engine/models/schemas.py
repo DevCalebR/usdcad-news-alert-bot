@@ -131,6 +131,9 @@ class DecisionState(FxBaseModel):
     reasons: list[str] = Field(default_factory=list)
     gates: dict[str, bool] = Field(default_factory=dict)
     telegram_message: str | None = None
+    should_info_alert: bool = False
+    info_reasons: list[str] = Field(default_factory=list)
+    info_message: str | None = None
 
 
 class EngineResult(FxBaseModel):
@@ -145,4 +148,3 @@ class EngineResult(FxBaseModel):
     catalyst: CatalystState
     volatility: VolatilityState
     decision: DecisionState
-
