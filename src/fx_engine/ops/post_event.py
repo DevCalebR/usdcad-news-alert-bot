@@ -39,6 +39,7 @@ class PostEventEvaluation:
     reason: str | None
     surprise: SurpriseMetrics | None
     reaction: ReactionMetrics | None
+    reaction_only_message: str | None = None
 
 
 def evaluate_post_event(
@@ -47,6 +48,7 @@ def evaluate_post_event(
     event: EconomicEvent,
     ff: ForexFactoryClient,
     oanda: OandaClient,
+    reaction_only: bool = False,
 ) -> PostEventEvaluation:
     event_time = _parse_event_time(event.time_local_iso)
     if event_time is None:
@@ -77,6 +79,7 @@ def evaluate_post_event(
             reason=reaction_reason,
             surprise=surprise,
             reaction=reaction,
+            reaction_only_message=None,
         )
 
     move_in_atr = reaction.move_15m_in_atr if reaction is not None else None
@@ -86,6 +89,7 @@ def evaluate_post_event(
             reason="reaction_unavailable",
             surprise=surprise,
             reaction=reaction,
+            reaction_only_message=None,
         )
 
     if move_in_atr < float(thresholds.POST_EVENT_MOVE_ATR_MIN):
@@ -94,6 +98,20 @@ def evaluate_post_event(
             reason="move_below_threshold",
             surprise=surprise,
             reaction=reaction,
+            reaction_only_message=None,
+        )
+
+    if reaction_only and (actual is None or forecast is None):
+        return PostEventEvaluation(
+            message=None,
+            reason="reaction_only",
+            surprise=surprise,
+            reaction=reaction,
+            reaction_only_message=_format_reaction_only_message(
+                pair=pair,
+                event=event,
+                reaction=reaction,
+            ),
         )
 
     if surprise.meaningful:
@@ -116,6 +134,7 @@ def evaluate_post_event(
         reason=alert_label.lower().replace(" ", "_"),
         surprise=surprise,
         reaction=reaction,
+        reaction_only_message=None,
     )
 
 
@@ -375,5 +394,28 @@ def _format_post_event_message(
         f"{event.currency} | {event.name} | {event.impact} | {event.time_local_iso}"
     )
     lines.append(f"Forecast: {forecast_text} | Actual: {actual_text} | Surprise: {surprise_text}")
+    lines.append(f"Reaction: 5m={ret5} | 15m={ret15} | Move={move_atr}")
+    return "\n".join(lines).strip()
+
+
+def _format_reaction_only_message(
+    *,
+    pair: str,
+    event: EconomicEvent,
+    reaction: ReactionMetrics,
+) -> str:
+    pair_text = pair.replace("_", "/")
+    ret5 = "n/a" if reaction.return_5m_pips is None else f"{reaction.return_5m_pips:+.1f}p"
+    ret15 = "n/a" if reaction.return_15m_pips is None else f"{reaction.return_15m_pips:+.1f}p"
+    move_atr = "n/a" if reaction.move_15m_in_atr is None else f"{reaction.move_15m_in_atr:.2f} ATR"
+    direction = reaction.direction or "n/a"
+
+    lines: list[str] = []
+    lines.append("FX REACTION-ONLY (Post-Event, No Surprise Data)")
+    lines.append(f"Pair: {pair_text} | Direction: {direction}")
+    lines.append(
+        "Event: "
+        f"{event.currency} | {event.name} | {event.impact} | {event.time_local_iso}"
+    )
     lines.append(f"Reaction: 5m={ret5} | 15m={ret15} | Move={move_atr}")
     return "\n".join(lines).strip()

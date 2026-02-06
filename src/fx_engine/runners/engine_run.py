@@ -257,6 +257,11 @@ if __name__ == "__main__":
         default=14,
         help="How many days of engine logs to scan for post-event simulation (default: 14).",
     )
+    parser.add_argument(
+        "--simulate-reaction-only",
+        action="store_true",
+        help="Print reaction-only output when actual/forecast are unavailable.",
+    )
     args = parser.parse_args()
 
     if args.simulate_post_event:
@@ -264,8 +269,10 @@ if __name__ == "__main__":
             from fx_engine.ops import post_event as post_event_ops
 
             now_local = datetime.now(ZoneInfo("America/New_York"))
+            now_utc = datetime.now(timezone.utc)
             days_back = max(1, int(args.simulate_days_back or 14))
             cutoff_date = now_local.date() - timedelta(days=days_back - 1)
+            cutoff_utc = now_utc - timedelta(minutes=2)
 
             log_dir = Path("data/engine_logs")
             log_paths: list[Path] = []
@@ -309,17 +316,63 @@ if __name__ == "__main__":
                                 return False
                             return str(evt.get("impact")) in {"high", "medium"}
 
+                        def is_past(evt: dict | None) -> bool:
+                            if not evt or not evt.get("time_local_iso"):
+                                return False
+                            try:
+                                dt = datetime.fromisoformat(str(evt.get("time_local_iso")))
+                            except Exception:
+                                return False
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=ZoneInfo("America/New_York"))
+                            return dt.astimezone(timezone.utc) < cutoff_utc
+
                         if pair not in preferred_by_pair:
-                            if is_medium_high(daily_event):
+                            if is_medium_high(daily_event) and is_past(daily_event):
                                 preferred_by_pair[pair] = daily_event
-                            elif is_medium_high(next_event):
+                            elif is_medium_high(next_event) and is_past(next_event):
                                 preferred_by_pair[pair] = next_event
 
-                        if pair not in fallback_by_pair and daily_event:
+                        if pair not in fallback_by_pair and daily_event and is_past(daily_event):
                             fallback_by_pair[pair] = daily_event
 
                     if len(preferred_by_pair) == len(pairs_config.list_instruments()):
                         break
+
+                if not preferred_by_pair:
+                    events, _ = ff.fetch_events_with_meta(
+                        days_ahead=int(args.simulate_days_back or 30),
+                        force_live=True,
+                        include_past=True,
+                    )
+                    by_pair: dict[str, dict] = {}
+                    for instrument in pairs_config.list_instruments():
+                        try:
+                            base, quote = _parse_instrument(instrument)
+                        except Exception:
+                            continue
+                        relevant = [
+                            e
+                            for e in events
+                            if e.currency in {base, quote}
+                            and e.datetime_et is not None
+                            and e.datetime_et.astimezone(timezone.utc) < cutoff_utc
+                            and int(e.importance or 0) >= 2
+                        ]
+                        if not relevant:
+                            continue
+                        recent = sorted(relevant, key=lambda e: e.datetime_et)[-1]
+                        impact = "high" if int(recent.importance or 0) >= 3 else "medium"
+                        by_pair[instrument] = {
+                            "name": recent.name,
+                            "currency": recent.currency,
+                            "impact": impact,
+                            "time_local_iso": recent.datetime_et.isoformat(),
+                            "forecast": recent.forecast,
+                            "previous": recent.previous,
+                            "actual": recent.actual,
+                        }
+                    preferred_by_pair = by_pair
 
                 for instrument in pairs_config.list_instruments():
                     payload = preferred_by_pair.get(instrument)
@@ -327,12 +380,12 @@ if __name__ == "__main__":
                         fallback = fallback_by_pair.get(instrument)
                         if fallback:
                             print(
-                                f"[{instrument}] No medium/high events in logs. "
+                                f"[{instrument}] No past medium/high events found. "
                                 f"Latest daily_outlook_event: {fallback.get('name')} "
                                 f"({fallback.get('currency')}, {fallback.get('impact')}, {fallback.get('time_local_iso')})"
                             )
                         else:
-                            print(f"[{instrument}] No usable daily_outlook_event in logs.")
+                            print(f"[{instrument}] No usable past events found.")
                         continue
 
                     try:
@@ -346,9 +399,12 @@ if __name__ == "__main__":
                         event=event_model,
                         ff=ff,
                         oanda=oanda,
+                        reaction_only=bool(args.simulate_reaction_only),
                     )
                     if evaluation.message:
                         print(evaluation.message)
+                    elif evaluation.reaction_only_message:
+                        print(evaluation.reaction_only_message)
                     else:
                         surprise = evaluation.surprise
                         reaction = evaluation.reaction
