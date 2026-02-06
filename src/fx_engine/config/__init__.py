@@ -1,0 +1,2 @@
+"""Engine configuration (pairs + thresholds)."""
+

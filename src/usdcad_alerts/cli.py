@@ -1,14 +1,13 @@
 import argparse
-import logging
 import time
 
 from . import bias, calendar_ff, calendar_te, config, formatters, scheduler as scheduler_module
 from .notifiers import build_notifier_from_env
+from .logging_utils import setup_logging
 
 
 def _setup_logging() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("apscheduler").setLevel(logging.WARNING)
+    setup_logging()
 
 
 def list_events() -> None:
@@ -55,6 +54,7 @@ def main() -> None:
 
     subparsers.add_parser("list-events", help="List upcoming USD/CAD-relevant events")
     subparsers.add_parser("test-notify", help="Send a test notification")
+    subparsers.add_parser("heartbeat", help="Send an immediate heartbeat without waiting for schedule")
     subparsers.add_parser("run", help="Run the alert scheduler")
 
     args = parser.parse_args()
@@ -62,5 +62,10 @@ def main() -> None:
         list_events()
     elif args.command == "test-notify":
         test_notify()
+    elif args.command == "heartbeat":
+        _setup_logging()
+        config.require_calendar_keys()
+        sched = scheduler_module.schedule_events()
+        scheduler_module.send_manual_heartbeat(sched)
     else:
         run()

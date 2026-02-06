@@ -3,11 +3,20 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv as _dotenv_load
+except Exception:  # pragma: no cover - fallback for missing dependency
+    _dotenv_load = None
+
 
 def load_dotenv(path: str | None = None) -> None:
     env_path = Path(path) if path else Path.cwd() / ".env"
     if not env_path.exists():
         return
+    if _dotenv_load is not None:
+        _dotenv_load(dotenv_path=env_path, override=False)
+        return
+
     try:
         content = env_path.read_text(encoding="utf-8")
     except Exception:

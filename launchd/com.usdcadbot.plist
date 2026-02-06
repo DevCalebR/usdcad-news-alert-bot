@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.usdcadbot</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/Users/caleb/bin/usdcadbot.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>WorkingDirectory</key>
+    <string>/Users/caleb/Projects/usdcad-news-alert-bot</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>USDCAD_BOT_DIR</key>
+      <string>/Users/caleb/Projects/usdcad-news-alert-bot</string>
+      <key>PYTHONUNBUFFERED</key>
+      <string>1</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/tmp/usdcadbot.out</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/usdcadbot.err</string>
+  </dict>
+</plist>

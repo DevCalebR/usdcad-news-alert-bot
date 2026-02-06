@@ -217,6 +217,27 @@ def send_startup_heartbeat_if_enabled(scheduler: Any) -> bool:
     return True
 
 
+def send_manual_heartbeat(scheduler: Any, trigger: str = "manual") -> None:
+    tz = ZoneInfo(config.TIMEZONE)
+    now_et = datetime.now(tz)
+    provider = str(getattr(scheduler, "_usdcad_provider", "unknown"))
+    selected_events = int(getattr(scheduler, "_usdcad_selected_events", 0))
+    job_count = len(scheduler.get_jobs())
+    next_alert = _next_alert_details(scheduler, tz)
+    message = format_heartbeat_message(
+        provider=provider,
+        selected_events=selected_events,
+        job_count=job_count,
+        next_alert=next_alert,
+        heartbeat_time_label=now_et.strftime("%H:%M"),
+        now_et=now_et,
+        trigger=trigger,
+    )
+    notifier = build_notifier_from_env()
+    notifier.send(message)
+    LOGGER.info(message)
+
+
 def schedule_heartbeat_jobs(
     scheduler: Any,
     *,
@@ -654,4 +675,145 @@ def schedule_events() -> Any:
             alert_type,
         )
 
+    _schedule_fx_engine(scheduler)
+
     return scheduler
+
+
+def _schedule_fx_engine(scheduler: Any) -> None:
+    # Runs the deterministic, explainable multi-pair FX engine on an interval.
+    try:
+        from fx_engine.config import thresholds as fx_thresholds
+    except Exception as exc:
+        LOGGER.warning("FX engine thresholds unavailable; skipping engine schedule: %s", exc)
+        return
+
+    def _job() -> None:
+        from datetime import datetime, timezone
+
+        from fx_engine.runners.engine_run import run_engine_once
+        from fx_engine.ops import dedupe as dedupe_ops
+        from fx_engine.ops import health as health_ops
+
+        results = run_engine_once()
+        notifier = build_notifier_from_env()
+        now_utc = datetime.now(timezone.utc)
+        dedupe_suppressed_pairs: set[str] = set()
+
+        for result in results:
+            if result.decision.should_alert and result.decision.telegram_message:
+                dedupe_key = dedupe_ops.dedupe_key_from_result(result)
+                if dedupe_key is not None:
+                    window_seconds = dedupe_ops.window_seconds_for_pair(result.pair)
+                    decision = dedupe_ops.check_dedupe(
+                        dedupe_key=dedupe_key,
+                        now_utc=now_utc,
+                        window_seconds=window_seconds,
+                    )
+                    if not decision.should_send:
+                        age_min = (decision.age_seconds or 0) / 60.0
+                        LOGGER.debug(
+                            "FX engine suppressed: pair=%s reason=dedupe_already_sent age_min=%.1f window_min=%.1f",
+                            result.pair,
+                            age_min,
+                            float(window_seconds) / 60.0,
+                        )
+                        dedupe_suppressed_pairs.add(result.pair)
+                        continue
+
+                try:
+                    notifier.send(result.decision.telegram_message)
+                    LOGGER.info("FX engine alert sent: pair=%s", result.pair)
+                    if dedupe_key is not None:
+                        dedupe_ops.mark_sent(dedupe_key=dedupe_key, sent_at_utc=now_utc)
+                except Exception as exc:
+                    LOGGER.warning("FX engine alert delivery failed: pair=%s err=%s", result.pair, exc)
+            else:
+                LOGGER.debug(
+                    "FX engine suppressed: pair=%s reasons=%s",
+                    result.pair,
+                    ",".join(result.decision.reasons or []),
+                )
+
+        # Update engine operational health.
+        try:
+            state = health_ops.load_health_state(now_utc=now_utc)
+            state = health_ops.update_health_for_run(
+                state=state,
+                results=results,
+                now_utc=now_utc,
+                dedupe_suppressed_pairs=dedupe_suppressed_pairs,
+                suppression_window_runs=fx_thresholds.HEALTH_SUPPRESSION_WINDOW_RUNS,
+            )
+
+            # Degraded source warnings (rate-limited).
+            for src in ("oanda", "forexfactory", "fred"):
+                warn_decision = health_ops.degraded_warning_due(
+                    state=state,
+                    source=src,
+                    now_utc=now_utc,
+                    fail_consecutive_threshold=fx_thresholds.HEALTH_FAIL_CONSECUTIVE_THRESHOLD,
+                    cooldown_seconds=fx_thresholds.HEALTH_WARN_COOLDOWN_SECONDS,
+                )
+                if warn_decision.should_send and warn_decision.message:
+                    try:
+                        notifier.send(warn_decision.message)
+                        health_ops.mark_warning_sent(state=state, source=src, now_utc=now_utc)
+                        LOGGER.info("FX engine health warning sent: source=%s", src)
+                    except Exception as exc:
+                        LOGGER.warning("FX engine health warning delivery failed: source=%s err=%s", src, exc)
+
+            health_ops.save_health_state(state)
+        except Exception as exc:
+            LOGGER.warning("FX engine health update failed: %s", exc)
+
+    scheduler.add_job(
+        _job,
+        id="fx-engine-interval",
+        trigger="interval",
+        minutes=int(getattr(fx_thresholds, "ENGINE_INTERVAL_MINUTES", 5)),
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    LOGGER.info("Scheduled FX engine interval job (every %sm).", fx_thresholds.ENGINE_INTERVAL_MINUTES)
+
+    def _daily_summary_job() -> None:
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        from fx_engine.ops import health as health_ops
+
+        notifier = build_notifier_from_env()
+        now_local = datetime.now(ZoneInfo(config.TIMEZONE))
+        now_utc = datetime.now(timezone.utc)
+        try:
+            state = health_ops.load_health_state(now_utc=now_utc)
+            if not health_ops.should_send_daily_summary(
+                state=state,
+                now_local=now_local,
+                summary_hour=fx_thresholds.HEALTH_SUMMARY_HOUR_LOCAL,
+                summary_minute=fx_thresholds.HEALTH_SUMMARY_MINUTE_LOCAL,
+            ):
+                return
+            msg = health_ops.build_daily_summary_message(state=state, now_local=now_local)
+            notifier.send(msg)
+            health_ops.mark_daily_summary_sent(state=state, now_local=now_local, now_utc=now_utc)
+            health_ops.save_health_state(state)
+            LOGGER.info("FX engine daily health summary sent.")
+        except Exception as exc:
+            LOGGER.warning("FX engine daily health summary failed: %s", exc)
+
+    scheduler.add_job(
+        _daily_summary_job,
+        id="fx-engine-health-summary",
+        trigger="cron",
+        hour=int(fx_thresholds.HEALTH_SUMMARY_HOUR_LOCAL),
+        minute=int(fx_thresholds.HEALTH_SUMMARY_MINUTE_LOCAL),
+        replace_existing=True,
+    )
+    LOGGER.info(
+        "Scheduled FX engine daily health summary at %02d:%02d local.",
+        int(fx_thresholds.HEALTH_SUMMARY_HOUR_LOCAL),
+        int(fx_thresholds.HEALTH_SUMMARY_MINUTE_LOCAL),
+    )

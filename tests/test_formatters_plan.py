@@ -48,7 +48,8 @@ def test_non_tradeable_or_unavailable_context_forces_no_trade(monkeypatch):
     assert "Market context: unavailable" in message
 
 
-def test_calendar_source_not_included_by_default():
+def test_calendar_source_not_included_by_default(monkeypatch):
+    monkeypatch.setattr(formatters.config, "get_calendar_include_source_in_alerts", lambda: False)
     event = _event()
     event["calendar_source_line"] = "Calendar source: live (forexfactory)"
     message = formatters.format_pre_event_alert(

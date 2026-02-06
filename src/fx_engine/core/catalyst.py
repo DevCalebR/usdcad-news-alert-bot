@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from fx_engine.config import pairs as pairs_config
+from fx_engine.config import thresholds
+from fx_engine.data.forexfactory_client import ForexFactoryClient, ForexFactoryEvent
+from fx_engine.models.schemas import (
+    CatalystState,
+    EconomicEvent,
+    EventImpact,
+    RegimeState,
+)
+
+LOGGER = logging.getLogger(__name__)
+ET_TZ = ZoneInfo("America/New_York")
+
+
+_IMPORTANCE_TO_IMPACT: dict[int, EventImpact] = {3: "high", 2: "medium", 1: "low"}
+
+
+@dataclass(frozen=True)
+class SelectedEvent:
+    event: ForexFactoryEvent
+    impact: EventImpact
+
+
+def _impact_from_importance(importance: int) -> EventImpact:
+    return _IMPORTANCE_TO_IMPACT.get(int(importance or 0), "low")
+
+
+def _select_next_relevant_event(
+    events: list[ForexFactoryEvent],
+    *,
+    base_currency: str,
+    quote_currency: str,
+    lookahead_hours: int,
+    now_et: datetime,
+) -> SelectedEvent | None:
+    cutoff = now_et + timedelta(hours=lookahead_hours)
+    relevant = [
+        e
+        for e in events
+        if e.currency in {base_currency, quote_currency}
+        and now_et <= e.datetime_et <= cutoff
+    ]
+    if not relevant:
+        return None
+
+    def sort_key(e: ForexFactoryEvent) -> tuple[int, datetime]:
+        # Prefer highest impact, then soonest.
+        return (-int(e.importance or 0), e.datetime_et)
+
+    best = sorted(relevant, key=sort_key)[0]
+    return SelectedEvent(event=best, impact=_impact_from_importance(best.importance))
+
+
+def _keyword_match_boost(
+    *,
+    event_name: str,
+    currency: str,
+    pair_cfg: pairs_config.PairConfig,
+) -> float:
+    keywords = list(pairs_config.CURRENCY_EVENT_KEYWORDS.get(currency, []))
+    extra = (pair_cfg.extra_event_keywords or {}).get(currency, [])
+    keywords.extend(list(extra or []))
+    hay = (event_name or "").lower()
+    for kw in keywords:
+        if kw and str(kw).lower() in hay:
+            return thresholds.KEYWORD_BOOST
+    return 0.0
+
+
+def score_relevance(
+    *,
+    event: ForexFactoryEvent,
+    impact: EventImpact,
+    regime: RegimeState,
+    base_currency: str,
+    quote_currency: str,
+    pair_cfg: pairs_config.PairConfig,
+) -> float:
+    base = float(thresholds.IMPACT_BASE_SCORES.get(impact, 0.0))
+    base += _keyword_match_boost(event_name=event.name, currency=event.currency, pair_cfg=pair_cfg)
+
+    if regime.regime == "base_dominant" and event.currency == base_currency:
+        base += thresholds.REGIME_ALIGNMENT_BOOST
+    elif regime.regime == "quote_dominant" and event.currency == quote_currency:
+        base += thresholds.REGIME_ALIGNMENT_BOOST
+
+    if regime.regime == "Neutral_transition":
+        base = min(base, thresholds.NEUTRAL_REGIME_RELEVANCE_CAP)
+
+    return max(0.0, min(1.0, base))
+
+
+def blackout_window_minutes(impact: EventImpact) -> tuple[int, int]:
+    pre, post = thresholds.BLACKOUT_WINDOWS_MINUTES.get(impact, (0, 0))
+    return int(pre), int(post)
+
+
+def within_blackout_window(
+    *,
+    now_et: datetime,
+    event_time_et: datetime,
+    pre_minutes: int,
+    post_minutes: int,
+) -> bool:
+    start = event_time_et - timedelta(minutes=pre_minutes)
+    end = event_time_et + timedelta(minutes=post_minutes)
+    return start <= now_et <= end
+
+
+def compute_catalyst_state(
+    *,
+    pair: str,
+    base_currency: str,
+    quote_currency: str,
+    regime: RegimeState,
+    ff: ForexFactoryClient,
+    pair_cfg: pairs_config.PairConfig,
+    relevance_threshold: float | None = None,
+    lookahead_hours: int | None = None,
+) -> CatalystState:
+    thresh = thresholds.RELEVANCE_THRESHOLD if relevance_threshold is None else float(relevance_threshold)
+    lookahead = thresholds.CATALYST_LOOKAHEAD_HOURS if lookahead_hours is None else int(lookahead_hours)
+    now_et = datetime.now(ET_TZ)
+
+    try:
+        events, meta = ff.fetch_events_with_meta(days_ahead=max(3, int(lookahead / 24) + 1))
+    except Exception as exc:
+        LOGGER.warning("Calendar unavailable for %s: %s", pair, exc)
+        return CatalystState(
+            available=False,
+            error="calendar_unavailable",
+            calendar_source="unavailable",
+            calendar_source_age_minutes=None,
+            lookahead_hours=lookahead,
+            relevance_threshold=thresh,
+            next_event=None,
+            relevance_score=0.0,
+            within_blackout_window=False,
+            warnings=["calendar_unavailable"],
+        )
+
+    raw_ok = bool(meta.get("raw_fetch_ok", True))
+    source = str(meta.get("calendar_source") or meta.get("calendar_source", "unknown"))
+    age = meta.get("calendar_source_age_minutes")
+    if age is not None:
+        try:
+            age = int(age)
+        except Exception:
+            age = None
+
+    if not raw_ok or source == "unavailable":
+        return CatalystState(
+            available=False,
+            error="calendar_unavailable",
+            calendar_source=source,
+            calendar_source_age_minutes=age,
+            lookahead_hours=lookahead,
+            relevance_threshold=thresh,
+            next_event=None,
+            relevance_score=0.0,
+            within_blackout_window=False,
+            warnings=["calendar_unavailable"],
+        )
+
+    selected = _select_next_relevant_event(
+        events,
+        base_currency=base_currency,
+        quote_currency=quote_currency,
+        lookahead_hours=lookahead,
+        now_et=now_et,
+    )
+    if selected is None:
+        warnings: list[str] = []
+        try:
+            raw_rows = int(meta.get("raw_row_count") or 0)
+            parsed = int(meta.get("parsed_events_count") or 0)
+            if raw_rows > 0 and parsed == 0:
+                warnings.append("calendar_parse_suspect")
+        except Exception:
+            pass
+        return CatalystState(
+            available=True,
+            calendar_source=source,
+            calendar_source_age_minutes=age,
+            lookahead_hours=lookahead,
+            relevance_threshold=thresh,
+            next_event=None,
+            relevance_score=0.0,
+            time_to_event_minutes=None,
+            blackout_pre_minutes=0,
+            blackout_post_minutes=0,
+            within_blackout_window=False,
+            warnings=warnings,
+        )
+
+    score = score_relevance(
+        event=selected.event,
+        impact=selected.impact,
+        regime=regime,
+        base_currency=base_currency,
+        quote_currency=quote_currency,
+        pair_cfg=pair_cfg,
+    )
+    pre, post = blackout_window_minutes(selected.impact)
+    within = within_blackout_window(
+        now_et=now_et,
+        event_time_et=selected.event.datetime_et,
+        pre_minutes=pre,
+        post_minutes=post,
+    )
+    tte = int((selected.event.datetime_et - now_et).total_seconds() / 60.0)
+
+    event_model = EconomicEvent(
+        name=selected.event.name,
+        currency=selected.event.currency,
+        impact=selected.impact,
+        time_local_iso=selected.event.datetime_et.isoformat(),
+        forecast=selected.event.forecast,
+        previous=selected.event.previous,
+        actual=selected.event.actual,
+    )
+
+    return CatalystState(
+        available=True,
+        calendar_source=source,
+        calendar_source_age_minutes=age,
+        lookahead_hours=lookahead,
+        relevance_threshold=thresh,
+        next_event=event_model,
+        relevance_score=score,
+        time_to_event_minutes=tte,
+        blackout_pre_minutes=pre,
+        blackout_post_minutes=post,
+        within_blackout_window=within,
+        warnings=[],
+    )

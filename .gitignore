@@ -14,3 +14,8 @@ venv/
 .state/
 bot.out.log
 bot.err.log
+logs/
+data/engine_logs/
+data/fred_cache/
+data/engine_state/
+data/eval/

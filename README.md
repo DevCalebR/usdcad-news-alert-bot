@@ -1,19 +1,54 @@
-# USD/CAD News Alert Bot (Plain Text)
+# FX News + Prediction Alert Bot (Plain Text)
 
 This bot fetches upcoming US/Canada economic events, ranks them, and schedules plain-text alerts with optional USD/CAD context from OANDA.
 By default it uses ForexFactory calendar scraping (free) with a local 10-minute cache to keep request frequency respectful.
+
+## Prediction Alert Engine (Deterministic, Explainable, No Auto-Trading)
+This repo now includes a deterministic, explainable “prediction alert engine” under `src/fx_engine/` (it does **not** place trades).
+
+Initial supported pairs:
+- `USD_JPY`, `USD_CAD`, `EUR_USD`, `GBP_USD`
+
+Data sources (engine):
+- OANDA: pricing + daily/weekly candles (single source of truth for FX pricing)
+- ForexFactory: economic calendar
+- FRED: slow-moving macro regime proxies (cached locally)
+
+Engine output is fully schema'd (Pydantic) and persisted as JSONL to:
+- `data/engine_logs/YYYY-MM-DD.jsonl`
+
+FRED responses are cached to:
+- `data/fred_cache/`
+
+Operational state (dedupe + health) is stored in:
+- `data/engine_state/last_alerts.json` (dedupe/cooldown)
+- `data/engine_state/health.json` (engine health)
+
+Operational defaults (override in code/config as needed):
+- Dedupe window: 6h (one alert per `(pair,next_event)` within window)
+- Daily engine health summary: 09:00 local (`America/New_York` by default)
+
+Add/modify supported pairs via:
+- `src/fx_engine/config/pairs.py`
+
+Runtime integration:
+- `python -m usdcad_alerts run` schedules the existing event alerts and also evaluates the FX engine on an interval (default every 5 minutes).
+- Telegram is only sent when `DecisionState.should_alert=true`; suppressed runs are logged with reasons.
 
 ## macOS setup
 1) Create and activate a virtual environment:
    `python3 -m venv venv && source venv/bin/activate`
 2) Install dependencies:
    `pip install -r requirements.txt`
-3) Create `.env`:
+3) Install this repo as an editable package (so `python -m usdcad_alerts ...` works):
+   `pip install -e .`
+4) Create `.env`:
    `cp .env.example .env` (or create it manually with the template below)
 
 ## .env template
 ```
 TE_API_KEY=your_tradingeconomics_key
+FRED_API_KEY=your_fred_api_key
 CALENDAR_PROVIDER=forexfactory
 MIN_IMPORTANCE=2
 MAX_EVENTS=12
@@ -48,11 +83,14 @@ CALENDAR_SNAPSHOT_PATH=.state/calendar_snapshot.json
 CALENDAR_SNAPSHOT_MAX_AGE_MINUTES=1440
 EVENT_HEURISTICS_ENABLED=0
 TIMEZONE=America/New_York
+FX_UI_PORT=5000
 ```
 
 Notes:
 - Default calendar provider is `forexfactory`.
 - Set `CALENDAR_PROVIDER=tradingeconomics` to use TradingEconomics (`TE_API_KEY` required in that mode).
+- The prediction engine does **not** use TradingEconomics.
+- `FRED_API_KEY` is required for the engine’s macro regime layer (missing key suppresses alerts).
 - `MIN_IMPORTANCE` drops low-impact events (default `2`).
 - `MAX_EVENTS` caps ranked events sent to scheduler/list output (default `12`).
 - `EXCLUDE_SPEECHES=1` removes speech-only events like "FOMC Member ... Speaks" (default enabled).
@@ -85,6 +123,7 @@ Notes:
 - If ForexFactory parsing looks broken, the latest raw page is saved to `.state/ff_last.html` for debugging.
 - ForexFactory HTML is cached at `.cache/forexfactory_calendar.html` for 10 minutes.
 - Calendar source banners show `cache (stale)` when a stale cached page is used after a failed live fetch.
+- Prediction engine logs rotate daily under `data/engine_logs/`.
 
 ## Telegram setup (BotFather + chat ID)
 1) In Telegram, talk to `@BotFather` and create a bot with `/newbot`.
@@ -102,10 +141,83 @@ Notes:
 ## Commands
 - List upcoming events:
   `python -m usdcad_alerts list-events`
+- Run the FX engine once (prints to stdout, writes JSONL log):
+  `python -m fx_engine.runners.engine_run`
+- Run the (read-only) API server for future frontend work:
+  `python -m fx_engine.runners.api_server`
+- Post-event evaluation (requires OANDA creds; reads `data/engine_logs/*.jsonl` and writes to `data/eval/`):
+  `python -m fx_engine.runners.evaluate_alerts --since-days 7 --max 200`
+- Generate latest evaluation report (Markdown + CSV under `data/eval/`):
+  `python -m fx_engine.runners.eval_report`
+- Calibrate expectancy medians from evaluation records (writes `data/eval/expectancy_calibrated.json`):
+  `python -m fx_engine.runners.calibrate_expectancy`
 - Send a test alert:
   `python -m usdcad_alerts test-notify`
+- Send an immediate heartbeat:
+  `python -m usdcad_alerts heartbeat`
 - Run the scheduler:
   `python -m usdcad_alerts run`
+
+API examples:
+```bash
+export FX_UI_PORT=5000  # optional
+curl 'http://127.0.0.1:5000/api/pairs'
+curl 'http://127.0.0.1:5000/api/latest?pair=USD_CAD'
+curl 'http://127.0.0.1:5000/api/history?pair=USD_CAD&limit=50'
+curl 'http://127.0.0.1:5000/api/health'
+```
+
+## Post-Event Evaluation + Expectancy (Calibration First)
+The engine is deterministic. To improve rules over time without ML, the repo includes a cheap post-event evaluator that:
+- Replays past engine alerts (from `data/engine_logs/`)
+- Samples OANDA mid prices around the event time (M1 candles)
+- Computes simple outcome stats (60m abs move in ATR units) and labels outcomes deterministically
+
+Artifacts:
+- Evaluation records: `data/eval/alerts_eval_YYYY-MM-DD.jsonl`
+- Report: `data/eval/report_latest.md` + `data/eval/report_latest.csv`
+- Calibrated expectancy registry: `data/eval/expectancy_calibrated.json`
+
+Workflow:
+1) Run evaluator (after events have occurred):
+   `python -m fx_engine.runners.evaluate_alerts --since-days 7 --max 200`
+2) Generate report:
+   `python -m fx_engine.runners.eval_report`
+3) Calibrate expectancy medians:
+   `python -m fx_engine.runners.calibrate_expectancy`
+4) (Optional) Enable expectancy filter gate only after calibration:
+   - Edit `src/fx_engine/config/thresholds.py` and set `EXPECTANCY_FILTER_ENABLED = True`
+   - The engine will suppress events with calibrated expectancy below `EXPECTANCY_MIN_ABS_MOVE_ATR_60M`
+
+## Restart & Recovery (macOS)
+This bot is designed to run continuously via `launchd` (user LaunchAgent).
+
+1) Install/update the launch script and agent:
+   `mkdir -p ~/bin ~/Library/LaunchAgents`
+   `cp scripts/usdcadbot.sh ~/bin/usdcadbot.sh`
+   `chmod +x ~/bin/usdcadbot.sh`
+   `cp launchd/com.usdcadbot.plist ~/Library/LaunchAgents/com.usdcadbot.plist`
+   `./venv/bin/python -m pip install -e .`
+2) Reload the agent (bootout + bootstrap + kickstart):
+   `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.usdcadbot.plist || true`
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.usdcadbot.plist`
+   `launchctl kickstart -k gui/$(id -u)/com.usdcadbot`
+3) Check status:
+   `launchctl print gui/$(id -u)/com.usdcadbot | head -n 60`
+4) Stop the agent:
+   `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.usdcadbot.plist`
+5) Check logs:
+   - `tail -n 200 /tmp/usdcadbot.out`
+   - `tail -n 200 /tmp/usdcadbot.err`
+   - Structured logs: `logs/usdcadbot.jsonl`
+6) Manual health check from repo root:
+   `./venv/bin/python -m usdcad_alerts heartbeat`
+7) Verify Telegram is working:
+   `./venv/bin/python -m usdcad_alerts test-notify`
+
+Notes:
+- Update `launchd/com.usdcadbot.plist` and `scripts/usdcadbot.sh` if you move the repo.
+- The LaunchAgent uses `~/bin/usdcadbot.sh` and restarts automatically if the process exits.
 
 ## Example alert output
 ```
