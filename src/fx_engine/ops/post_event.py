@@ -449,6 +449,27 @@ def _format_reaction_only_message(
     return "\n".join(lines).strip()
 
 
+def format_reaction_replay_message(
+    *,
+    pair: str,
+    event_time: datetime,
+    reaction: ReactionMetrics,
+) -> str:
+    pair_text = pair.replace("_", "/")
+    ret5 = "n/a" if reaction.return_5m_pips is None else f"{reaction.return_5m_pips:+.1f}p"
+    ret15 = "n/a" if reaction.return_15m_pips is None else f"{reaction.return_15m_pips:+.1f}p"
+    move5_atr = "n/a" if reaction.move_5m_in_atr is None else f"{reaction.move_5m_in_atr:.2f} ATR"
+    move15_atr = "n/a" if reaction.move_15m_in_atr is None else f"{reaction.move_15m_in_atr:.2f} ATR"
+    direction = reaction.direction or "n/a"
+
+    lines: list[str] = []
+    lines.append("FX REACTION REPLAY (Post-Event, No Surprise Data)")
+    lines.append(f"Pair: {pair_text} | Direction: {direction}")
+    lines.append(f"Replay time: {event_time.isoformat()}")
+    lines.append(f"Reaction: 5m={ret5} ({move5_atr}) | 15m={ret15} ({move15_atr})")
+    return "\n".join(lines).strip()
+
+
 def _snapshot_key(*, pair: str, event: EconomicEvent) -> str:
     raw = f"{pair}|{event.currency}|{event.name}|{event.time_local_iso}|{event.impact}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()

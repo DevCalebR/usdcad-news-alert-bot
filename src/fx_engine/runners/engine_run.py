@@ -262,7 +262,131 @@ if __name__ == "__main__":
         action="store_true",
         help="Print reaction-only output when actual/forecast are unavailable.",
     )
+    parser.add_argument(
+        "--simulate-reaction-at",
+        type=str,
+        help="Replay reaction measurement at a specific ISO timestamp (no surprise data).",
+    )
+    parser.add_argument(
+        "--find-largest-moves",
+        action="store_true",
+        help="Scan recent M5 candles and print largest 15m moves per pair.",
+    )
+    parser.add_argument(
+        "--days-back",
+        type=int,
+        default=7,
+        help="Days back for --find-largest-moves (default: 7).",
+    )
     args = parser.parse_args()
+
+    if args.find_largest_moves:
+        oanda = OandaClient()
+        days_back = max(1, int(args.days_back or 7))
+        now_utc = datetime.now(timezone.utc)
+        since = now_utc - timedelta(days=days_back)
+        for instrument in pairs_config.list_instruments():
+            pair_cfg = pairs_config.get_pair_config(instrument)
+            pip_multiplier = int(pair_cfg.pip_multiplier)
+            try:
+                candles = oanda.get_candles(
+                    instrument,
+                    "M5",
+                    count=min(5000, int(days_back * 24 * 12) + 12),
+                    since=since,
+                )
+            except Exception as exc:
+                print(f"[{instrument}] OANDA fetch failed: {exc}")
+                continue
+            if len(candles) < 4:
+                print(f"[{instrument}] Not enough M5 candles to compute 15m moves.")
+                continue
+
+            try:
+                daily = oanda.get_candles(instrument, "D", count=int(thresholds.ATR_PERIODS) + 5)
+            except Exception as exc:
+                print(f"[{instrument}] ATR fetch failed: {exc}")
+                continue
+            if not daily:
+                print(f"[{instrument}] ATR unavailable.")
+                continue
+            daily_candles = [
+                structure_core.Candle(
+                    time=c.time,
+                    open=c.open,
+                    high=c.high,
+                    low=c.low,
+                    close=c.close,
+                )
+                for c in daily
+            ]
+            atr_value = vol_core.atr(daily_candles, periods=int(thresholds.ATR_PERIODS))
+            if atr_value is None:
+                print(f"[{instrument}] ATR unavailable.")
+                continue
+            atr_pips = atr_value * pip_multiplier
+            if atr_pips <= 0:
+                print(f"[{instrument}] ATR unavailable.")
+                continue
+
+            candles_sorted = sorted(candles, key=lambda c: c.time)
+            moves: list[tuple[float, float, datetime]] = []
+            for idx in range(len(candles_sorted) - 3):
+                c0 = candles_sorted[idx]
+                c3 = candles_sorted[idx + 3]
+                move_pips = (c3.close - c0.close) * pip_multiplier
+                move_atr = abs(move_pips) / atr_pips
+                moves.append((abs(move_atr), move_pips, c0.time))
+
+            top = sorted(moves, key=lambda item: item[0], reverse=True)[:5]
+            print(f"[{instrument}] Top 5 |15m| moves (last {days_back}d):")
+            for rank, (abs_atr, move_pips, ts) in enumerate(top, start=1):
+                direction = "up" if move_pips >= 0 else "down"
+                print(
+                    f"  {rank}. {ts.isoformat()} | {move_pips:+.1f}p | {abs_atr:.2f} ATR | {direction}"
+                )
+        raise SystemExit(0)
+
+    if args.simulate_reaction_at:
+        from fx_engine.ops import post_event as post_event_ops
+
+        try:
+            event_time = datetime.fromisoformat(str(args.simulate_reaction_at))
+        except Exception as exc:
+            raise SystemExit(f"Invalid --simulate-reaction-at timestamp: {exc}")
+        if event_time.tzinfo is None:
+            event_time = event_time.replace(tzinfo=ZoneInfo("America/New_York"))
+
+        oanda = OandaClient()
+        fast_min = float(getattr(thresholds, "POST_EVENT_MOVE_ATR_FAST_MIN", 0.20))
+        move_min = float(getattr(thresholds, "POST_EVENT_MOVE_ATR_MIN", 0.30))
+        for instrument in pairs_config.list_instruments():
+            pair_cfg = pairs_config.get_pair_config(instrument)
+            reaction, reason = post_event_ops._measure_reaction(
+                oanda=oanda,
+                pair=instrument,
+                event_time=event_time,
+                pip_multiplier=int(pair_cfg.pip_multiplier),
+            )
+            move_5m = reaction.move_5m_in_atr if reaction else None
+            move_15m = reaction.move_15m_in_atr if reaction else None
+            if reason in {"too_early", "window_invalid", "reaction_unavailable"} or move_15m is None:
+                print(f"[{instrument}] REACTION REPLAY suppressed: reason={reason}")
+                continue
+            if (move_5m is not None and move_5m >= fast_min) or (move_15m >= move_min):
+                message = post_event_ops.format_reaction_replay_message(
+                    pair=instrument,
+                    event_time=event_time,
+                    reaction=reaction,
+                )
+                print(message)
+            else:
+                print(
+                    f"[{instrument}] REACTION REPLAY suppressed: move_5m_in_atr="
+                    f"{move_5m if move_5m is not None else 'n/a'} move_15m_in_atr="
+                    f"{move_15m if move_15m is not None else 'n/a'}"
+                )
+        raise SystemExit(0)
 
     if args.simulate_post_event:
         if args.from_logs:
