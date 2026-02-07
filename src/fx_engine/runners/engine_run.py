@@ -254,8 +254,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--simulate-days-back",
         type=int,
-        default=14,
-        help="How many days of engine logs to scan for post-event simulation (default: 14).",
+        default=30,
+        help="How many days of engine logs to scan for post-event simulation (default: 30).",
     )
     parser.add_argument(
         "--simulate-reaction-only",
@@ -293,6 +293,7 @@ if __name__ == "__main__":
                 oanda = OandaClient()
                 preferred_by_pair: dict[str, dict] = {}
                 fallback_by_pair: dict[str, dict] = {}
+                latest_any_by_pair: dict[str, dict] = {}
 
                 for path in log_paths:
                     try:
@@ -335,18 +336,24 @@ if __name__ == "__main__":
 
                         if pair not in fallback_by_pair and daily_event and is_past(daily_event):
                             fallback_by_pair[pair] = daily_event
+                        if pair not in latest_any_by_pair and daily_event:
+                            latest_any_by_pair[pair] = daily_event
 
                     if len(preferred_by_pair) == len(pairs_config.list_instruments()):
                         break
 
-                if not preferred_by_pair:
+                missing_pairs = [
+                    instrument
+                    for instrument in pairs_config.list_instruments()
+                    if instrument not in preferred_by_pair
+                ]
+                if missing_pairs:
                     events, _ = ff.fetch_events_with_meta(
                         days_ahead=int(args.simulate_days_back or 30),
                         force_live=True,
                         include_past=True,
                     )
-                    by_pair: dict[str, dict] = {}
-                    for instrument in pairs_config.list_instruments():
+                    for instrument in missing_pairs:
                         try:
                             base, quote = _parse_instrument(instrument)
                         except Exception:
@@ -363,7 +370,7 @@ if __name__ == "__main__":
                             continue
                         recent = sorted(relevant, key=lambda e: e.datetime_et)[-1]
                         impact = "high" if int(recent.importance or 0) >= 3 else "medium"
-                        by_pair[instrument] = {
+                        preferred_by_pair[instrument] = {
                             "name": recent.name,
                             "currency": recent.currency,
                             "impact": impact,
@@ -372,7 +379,6 @@ if __name__ == "__main__":
                             "previous": recent.previous,
                             "actual": recent.actual,
                         }
-                    preferred_by_pair = by_pair
 
                 for instrument in pairs_config.list_instruments():
                     payload = preferred_by_pair.get(instrument)
@@ -385,7 +391,15 @@ if __name__ == "__main__":
                                 f"({fallback.get('currency')}, {fallback.get('impact')}, {fallback.get('time_local_iso')})"
                             )
                         else:
-                            print(f"[{instrument}] No usable past events found.")
+                            latest_any = latest_any_by_pair.get(instrument)
+                            if latest_any:
+                                print(
+                                    f"[{instrument}] No past medium/high events found. "
+                                    f"Latest daily_outlook_event (any impact): {latest_any.get('name')} "
+                                    f"({latest_any.get('currency')}, {latest_any.get('impact')}, {latest_any.get('time_local_iso')})"
+                                )
+                            else:
+                                print(f"[{instrument}] No usable past events found.")
                         continue
 
                     try:
@@ -411,15 +425,22 @@ if __name__ == "__main__":
                         surprise_text = surprise.status if surprise and surprise.status else (
                             f"{surprise.surprise:+.2f}" if surprise and surprise.surprise is not None else "n/a"
                         )
-                        move_text = (
+                        move5_text = (
+                            f"{reaction.move_5m_in_atr:.2f} ATR" if reaction and reaction.move_5m_in_atr is not None else "n/a"
+                        )
+                        move15_text = (
                             f"{reaction.move_15m_in_atr:.2f} ATR" if reaction and reaction.move_15m_in_atr is not None else "n/a"
+                        )
+                        ret5_text = (
+                            f"{reaction.return_5m_pips:+.1f}p" if reaction and reaction.return_5m_pips is not None else "n/a"
                         )
                         ret15_text = (
                             f"{reaction.return_15m_pips:+.1f}p" if reaction and reaction.return_15m_pips is not None else "n/a"
                         )
                         print(
                             f"[{instrument}] POST-EVENT SIM suppressed: reason={evaluation.reason} "
-                            f"surprise={surprise_text} move_15m_in_atr={move_text} return_15m={ret15_text}"
+                            f"surprise={surprise_text} move_5m_in_atr={move5_text} return_5m={ret5_text} "
+                            f"move_15m_in_atr={move15_text} return_15m={ret15_text}"
                         )
             raise SystemExit(0)
 
@@ -484,15 +505,22 @@ if __name__ == "__main__":
                 surprise_text = surprise.status if surprise and surprise.status else (
                     f"{surprise.surprise:+.2f}" if surprise and surprise.surprise is not None else "n/a"
                 )
-                move_text = (
+                move5_text = (
+                    f"{reaction.move_5m_in_atr:.2f} ATR" if reaction and reaction.move_5m_in_atr is not None else "n/a"
+                )
+                move15_text = (
                     f"{reaction.move_15m_in_atr:.2f} ATR" if reaction and reaction.move_15m_in_atr is not None else "n/a"
+                )
+                ret5_text = (
+                    f"{reaction.return_5m_pips:+.1f}p" if reaction and reaction.return_5m_pips is not None else "n/a"
                 )
                 ret15_text = (
                     f"{reaction.return_15m_pips:+.1f}p" if reaction and reaction.return_15m_pips is not None else "n/a"
                 )
                 print(
                     f"[{instrument}] POST-EVENT SIM suppressed: reason={evaluation.reason} "
-                    f"surprise={surprise_text} move_15m_in_atr={move_text} return_15m={ret15_text}"
+                    f"surprise={surprise_text} move_5m_in_atr={move5_text} return_5m={ret5_text} "
+                    f"move_15m_in_atr={move15_text} return_15m={ret15_text}"
                 )
     else:
         # Local debugging entrypoint (stdout prints only).

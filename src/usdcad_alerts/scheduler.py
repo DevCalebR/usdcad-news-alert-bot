@@ -819,13 +819,23 @@ def _schedule_fx_engine(scheduler: Any) -> None:
                 if event is None or event.impact not in {"high", "medium"}:
                     continue
                 try:
+                    from fx_engine.ops import post_event as post_event_ops
+                    post_event_ops.write_event_snapshot(pair=result.pair, event=event)
+                except Exception as exc:
+                    LOGGER.debug("Post-event snapshot write failed: pair=%s err=%s", result.pair, exc)
+                try:
                     event_time = datetime.fromisoformat(event.time_local_iso)
                 except Exception:
                     continue
                 if event_time.tzinfo is None:
                     event_time = event_time.replace(tzinfo=ZoneInfo("America/New_York"))
                 event_time_utc = event_time.astimezone(timezone.utc)
-                for minutes in offsets:
+                minutes_list = list(offsets)
+                if event.impact == "high":
+                    extra = getattr(fx_thresholds, "POST_EVENT_HIGH_RECHECK_MINUTES", None)
+                    if extra is not None:
+                        minutes_list.append(int(extra))
+                for minutes in sorted(set(int(m) for m in minutes_list if m is not None)):
                     run_time = event_time_utc + timedelta(minutes=int(minutes))
                     if run_time <= now_utc:
                         continue

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import logging
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fx_engine.config import pairs as pairs_config
@@ -29,6 +32,7 @@ class SurpriseMetrics:
 class ReactionMetrics:
     return_5m_pips: float | None
     return_15m_pips: float | None
+    move_5m_in_atr: float | None
     move_15m_in_atr: float | None
     direction: str | None
 
@@ -59,9 +63,15 @@ def evaluate_post_event(
             reaction=None,
         )
 
+    snapshot = _load_event_snapshot(pair=pair, event=event)
     matched = _fetch_matching_event(ff, event)
     forecast = matched.forecast if matched is not None else event.forecast
+    if forecast is None and snapshot:
+        forecast = snapshot.get("forecast")
     actual = matched.actual if matched is not None else event.actual
+    previous = matched.previous if matched is not None else event.previous
+    if previous is None and snapshot:
+        previous = snapshot.get("previous")
 
     surprise = _compute_surprise(actual=actual, forecast=forecast)
 
@@ -82,8 +92,9 @@ def evaluate_post_event(
             reaction_only_message=None,
         )
 
-    move_in_atr = reaction.move_15m_in_atr if reaction is not None else None
-    if move_in_atr is None:
+    move_5m = reaction.move_5m_in_atr if reaction is not None else None
+    move_15m = reaction.move_15m_in_atr if reaction is not None else None
+    if move_15m is None:
         return PostEventEvaluation(
             message=None,
             reason="reaction_unavailable",
@@ -92,7 +103,11 @@ def evaluate_post_event(
             reaction_only_message=None,
         )
 
-    if move_in_atr < float(thresholds.POST_EVENT_MOVE_ATR_MIN):
+    fast_min = float(getattr(thresholds, "POST_EVENT_MOVE_ATR_FAST_MIN", 0.20))
+    move_min = float(thresholds.POST_EVENT_MOVE_ATR_MIN)
+    fast_impulse = move_5m is not None and move_5m >= fast_min
+    confirmed_impulse = move_15m >= move_min
+    if not (fast_impulse or confirmed_impulse):
         return PostEventEvaluation(
             message=None,
             reason="move_below_threshold",
@@ -101,17 +116,25 @@ def evaluate_post_event(
             reaction_only_message=None,
         )
 
-    if reaction_only and (actual is None or forecast is None):
+    if actual is None or forecast is None:
+        if reaction_only and move_15m >= float(getattr(thresholds, "POST_EVENT_REACTION_ONLY_ATR_MIN", 0.40)):
+            return PostEventEvaluation(
+                message=None,
+                reason="reaction_only",
+                surprise=surprise,
+                reaction=reaction,
+                reaction_only_message=_format_reaction_only_message(
+                    pair=pair,
+                    event=event,
+                    reaction=reaction,
+                ),
+            )
         return PostEventEvaluation(
             message=None,
-            reason="reaction_only",
+            reason="actual_not_available",
             surprise=surprise,
             reaction=reaction,
-            reaction_only_message=_format_reaction_only_message(
-                pair=pair,
-                event=event,
-                reaction=reaction,
-            ),
+            reaction_only_message=None,
         )
 
     if surprise.meaningful:
@@ -237,7 +260,7 @@ def _measure_reaction(
             event_time_utc.isoformat(),
             now_utc.isoformat(),
         )
-        return ReactionMetrics(None, None, None, None), "too_early"
+        return ReactionMetrics(None, None, None, None, None), "too_early"
 
     from_utc = event_time_utc - timedelta(minutes=10)
     to_utc = event_time_utc + timedelta(minutes=20)
@@ -250,17 +273,17 @@ def _measure_reaction(
             from_utc.isoformat(),
             to_utc.isoformat(),
         )
-        return ReactionMetrics(None, None, None, None), "window_invalid"
+        return ReactionMetrics(None, None, None, None, None), "window_invalid"
 
     since = from_utc
     try:
         candles = oanda.get_candles(pair, "M5", count=12, since=since)
     except Exception as exc:
         LOGGER.warning("Post-event OANDA M5 fetch failed: %s", exc)
-        return ReactionMetrics(None, None, None, None), "reaction_unavailable"
+        return ReactionMetrics(None, None, None, None, None), "reaction_unavailable"
 
     if not candles:
-        return ReactionMetrics(None, None, None, None), "reaction_unavailable"
+        return ReactionMetrics(None, None, None, None, None), "reaction_unavailable"
 
     candles_sorted = sorted(candles, key=lambda c: c.time)
     base_candidates = [c for c in candles_sorted if c.time <= event_time_utc]
@@ -276,7 +299,7 @@ def _measure_reaction(
     close_15m = first_after(event_time_utc + timedelta(minutes=15))
 
     if close_5m is None or close_15m is None:
-        return ReactionMetrics(None, None, None, None), "reaction_unavailable"
+        return ReactionMetrics(None, None, None, None, None), "reaction_unavailable"
 
     ret_5m = (close_5m - base.close) * pip_multiplier
     ret_15m = (close_15m - base.close) * pip_multiplier
@@ -284,12 +307,15 @@ def _measure_reaction(
 
     atr_pips = _fetch_atr_pips(oanda=oanda, pair=pair, pip_multiplier=pip_multiplier)
     move_15m_in_atr = None
+    move_5m_in_atr = None
     if atr_pips is not None and atr_pips > 0:
         move_15m_in_atr = abs(ret_15m) / atr_pips
+        move_5m_in_atr = abs(ret_5m) / atr_pips
 
     return ReactionMetrics(
         return_5m_pips=ret_5m,
         return_15m_pips=ret_15m,
+        move_5m_in_atr=move_5m_in_atr,
         move_15m_in_atr=move_15m_in_atr,
         direction=direction,
     ), None
@@ -383,7 +409,8 @@ def _format_post_event_message(
 
     ret5 = "n/a" if reaction.return_5m_pips is None else f"{reaction.return_5m_pips:+.1f}p"
     ret15 = "n/a" if reaction.return_15m_pips is None else f"{reaction.return_15m_pips:+.1f}p"
-    move_atr = "n/a" if reaction.move_15m_in_atr is None else f"{reaction.move_15m_in_atr:.2f} ATR"
+    move5_atr = "n/a" if reaction.move_5m_in_atr is None else f"{reaction.move_5m_in_atr:.2f} ATR"
+    move15_atr = "n/a" if reaction.move_15m_in_atr is None else f"{reaction.move_15m_in_atr:.2f} ATR"
     direction = reaction.direction or "n/a"
 
     lines: list[str] = []
@@ -394,7 +421,7 @@ def _format_post_event_message(
         f"{event.currency} | {event.name} | {event.impact} | {event.time_local_iso}"
     )
     lines.append(f"Forecast: {forecast_text} | Actual: {actual_text} | Surprise: {surprise_text}")
-    lines.append(f"Reaction: 5m={ret5} | 15m={ret15} | Move={move_atr}")
+    lines.append(f"Reaction: 5m={ret5} ({move5_atr}) | 15m={ret15} ({move15_atr})")
     return "\n".join(lines).strip()
 
 
@@ -407,7 +434,8 @@ def _format_reaction_only_message(
     pair_text = pair.replace("_", "/")
     ret5 = "n/a" if reaction.return_5m_pips is None else f"{reaction.return_5m_pips:+.1f}p"
     ret15 = "n/a" if reaction.return_15m_pips is None else f"{reaction.return_15m_pips:+.1f}p"
-    move_atr = "n/a" if reaction.move_15m_in_atr is None else f"{reaction.move_15m_in_atr:.2f} ATR"
+    move5_atr = "n/a" if reaction.move_5m_in_atr is None else f"{reaction.move_5m_in_atr:.2f} ATR"
+    move15_atr = "n/a" if reaction.move_15m_in_atr is None else f"{reaction.move_15m_in_atr:.2f} ATR"
     direction = reaction.direction or "n/a"
 
     lines: list[str] = []
@@ -417,5 +445,47 @@ def _format_reaction_only_message(
         "Event: "
         f"{event.currency} | {event.name} | {event.impact} | {event.time_local_iso}"
     )
-    lines.append(f"Reaction: 5m={ret5} | 15m={ret15} | Move={move_atr}")
+    lines.append(f"Reaction: 5m={ret5} ({move5_atr}) | 15m={ret15} ({move15_atr})")
     return "\n".join(lines).strip()
+
+
+def _snapshot_key(*, pair: str, event: EconomicEvent) -> str:
+    raw = f"{pair}|{event.currency}|{event.name}|{event.time_local_iso}|{event.impact}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _snapshot_path(*, pair: str, event: EconomicEvent) -> Path:
+    return Path("data/event_snapshots") / f"{_snapshot_key(pair=pair, event=event)}.json"
+
+
+def write_event_snapshot(*, pair: str, event: EconomicEvent) -> Path | None:
+    path = _snapshot_path(pair=pair, event=event)
+    payload = {
+        "pair": pair,
+        "name": event.name,
+        "currency": event.currency,
+        "impact": event.impact,
+        "time_local_iso": event.time_local_iso,
+        "forecast": event.forecast,
+        "previous": event.previous,
+        "actual": event.actual,
+        "saved_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+    except Exception as exc:
+        LOGGER.warning("Failed to write event snapshot: %s", exc)
+        return None
+
+
+def _load_event_snapshot(*, pair: str, event: EconomicEvent) -> dict | None:
+    path = _snapshot_path(pair=pair, event=event)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8") or "{}")
+        return payload if isinstance(payload, dict) else None
+    except Exception:
+        return None
