@@ -278,70 +278,110 @@ if __name__ == "__main__":
         default=7,
         help="Days back for --find-largest-moves (default: 7).",
     )
+    parser.add_argument(
+        "--attribute-reaction-at",
+        type=str,
+        help="Attribute a reaction at a specific ISO timestamp to calendar events.",
+    )
+    parser.add_argument(
+        "--pair",
+        type=str,
+        help="Pair to target for attribution (e.g., USD_CAD).",
+    )
+    parser.add_argument(
+        "--attribute-top-moves",
+        action="store_true",
+        help="Attribute top moves per pair using recent M5 data.",
+    )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=5,
+        help="How many top moves per pair to attribute (default: 5).",
+    )
     args = parser.parse_args()
+
+    def _compute_top_moves(
+        *,
+        instrument: str,
+        days_back: int,
+        top_k: int,
+        oanda: OandaClient,
+    ) -> list[dict]:
+        pair_cfg = pairs_config.get_pair_config(instrument)
+        pip_multiplier = int(pair_cfg.pip_multiplier)
+        now_utc = datetime.now(timezone.utc)
+        since = now_utc - timedelta(days=days_back)
+        candles = oanda.get_candles(
+            instrument,
+            "M5",
+            count=min(5000, int(days_back * 24 * 12) + 12),
+            since=since,
+        )
+        if len(candles) < 4:
+            return []
+
+        daily = oanda.get_candles(instrument, "D", count=int(thresholds.ATR_PERIODS) + 5)
+        if not daily:
+            return []
+        daily_candles = [
+            structure_core.Candle(
+                time=c.time,
+                open=c.open,
+                high=c.high,
+                low=c.low,
+                close=c.close,
+            )
+            for c in daily
+        ]
+        atr_value = vol_core.atr(daily_candles, periods=int(thresholds.ATR_PERIODS))
+        if atr_value is None:
+            return []
+        atr_pips = atr_value * pip_multiplier
+        if atr_pips <= 0:
+            return []
+
+        candles_sorted = sorted(candles, key=lambda c: c.time)
+        moves: list[dict] = []
+        for idx in range(len(candles_sorted) - 3):
+            c0 = candles_sorted[idx]
+            c3 = candles_sorted[idx + 3]
+            move_pips = (c3.close - c0.close) * pip_multiplier
+            move_atr = abs(move_pips) / atr_pips
+            moves.append(
+                {
+                    "time_utc": c0.time,
+                    "move_pips": move_pips,
+                    "move_atr": move_atr,
+                    "direction": "up" if move_pips >= 0 else "down",
+                }
+            )
+        moves_sorted = sorted(moves, key=lambda item: item["move_atr"], reverse=True)
+        return moves_sorted[: max(1, top_k)]
 
     if args.find_largest_moves:
         oanda = OandaClient()
         days_back = max(1, int(args.days_back or 7))
-        now_utc = datetime.now(timezone.utc)
-        since = now_utc - timedelta(days=days_back)
         for instrument in pairs_config.list_instruments():
-            pair_cfg = pairs_config.get_pair_config(instrument)
-            pip_multiplier = int(pair_cfg.pip_multiplier)
             try:
-                candles = oanda.get_candles(
-                    instrument,
-                    "M5",
-                    count=min(5000, int(days_back * 24 * 12) + 12),
-                    since=since,
+                moves = _compute_top_moves(
+                    instrument=instrument,
+                    days_back=days_back,
+                    top_k=5,
+                    oanda=oanda,
                 )
             except Exception as exc:
                 print(f"[{instrument}] OANDA fetch failed: {exc}")
                 continue
-            if len(candles) < 4:
+            if not moves:
                 print(f"[{instrument}] Not enough M5 candles to compute 15m moves.")
                 continue
-
-            try:
-                daily = oanda.get_candles(instrument, "D", count=int(thresholds.ATR_PERIODS) + 5)
-            except Exception as exc:
-                print(f"[{instrument}] ATR fetch failed: {exc}")
-                continue
-            if not daily:
-                print(f"[{instrument}] ATR unavailable.")
-                continue
-            daily_candles = [
-                structure_core.Candle(
-                    time=c.time,
-                    open=c.open,
-                    high=c.high,
-                    low=c.low,
-                    close=c.close,
-                )
-                for c in daily
-            ]
-            atr_value = vol_core.atr(daily_candles, periods=int(thresholds.ATR_PERIODS))
-            if atr_value is None:
-                print(f"[{instrument}] ATR unavailable.")
-                continue
-            atr_pips = atr_value * pip_multiplier
-            if atr_pips <= 0:
-                print(f"[{instrument}] ATR unavailable.")
-                continue
-
-            candles_sorted = sorted(candles, key=lambda c: c.time)
-            moves: list[tuple[float, float, datetime]] = []
-            for idx in range(len(candles_sorted) - 3):
-                c0 = candles_sorted[idx]
-                c3 = candles_sorted[idx + 3]
-                move_pips = (c3.close - c0.close) * pip_multiplier
-                move_atr = abs(move_pips) / atr_pips
-                moves.append((abs(move_atr), move_pips, c0.time))
-
-            top = sorted(moves, key=lambda item: item[0], reverse=True)[:5]
             print(f"[{instrument}] Top 5 |15m| moves (last {days_back}d):")
-            for rank, (abs_atr, move_pips, ts) in enumerate(top, start=1):
-                direction = "up" if move_pips >= 0 else "down"
+            for rank, item in enumerate(moves, start=1):
+                ts = item["time_utc"]
+                move_pips = item["move_pips"]
+                abs_atr = item["move_atr"]
+                direction = item["direction"]
                 print(
                     f"  {rank}. {ts.isoformat()} | {move_pips:+.1f}p | {abs_atr:.2f} ATR | {direction}"
                 )
@@ -386,6 +426,108 @@ if __name__ == "__main__":
                     f"{move_5m if move_5m is not None else 'n/a'} move_15m_in_atr="
                     f"{move_15m if move_15m is not None else 'n/a'}"
                 )
+        raise SystemExit(0)
+
+    if args.attribute_reaction_at:
+        from fx_engine.ops import attribution as attribution_ops
+        from fx_engine.ops import post_event as post_event_ops
+
+        try:
+            move_time = datetime.fromisoformat(str(args.attribute_reaction_at))
+        except Exception as exc:
+            raise SystemExit(f"Invalid --attribute-reaction-at timestamp: {exc}")
+        if move_time.tzinfo is None:
+            move_time = move_time.replace(tzinfo=timezone.utc)
+
+        target_pairs = [args.pair] if args.pair else pairs_config.list_instruments()
+        for instrument in target_pairs:
+            pair_cfg = pairs_config.get_pair_config(instrument)
+            reaction, reason = post_event_ops._measure_reaction(
+                oanda=OandaClient(),
+                pair=instrument,
+                event_time=move_time,
+                pip_multiplier=int(pair_cfg.pip_multiplier),
+            )
+            if reason in {"too_early", "window_invalid", "reaction_unavailable"} or reaction is None:
+                print(f"[{instrument}] REACTION REPLAY suppressed: reason={reason}")
+            else:
+                print(
+                    post_event_ops.format_reaction_replay_message(
+                        pair=instrument,
+                        event_time=move_time,
+                        reaction=reaction,
+                    )
+                )
+
+            candidates = attribution_ops.attribute_move_to_events(
+                instrument,
+                move_time,
+                window_minutes=120,
+                max_candidates=5,
+            )
+            if not candidates:
+                print(f"[{instrument}] No candidate events within window.")
+                continue
+            print(f"[{instrument}] Top candidates:")
+            for c in candidates:
+                surprise_text = "n/a"
+                if c.get("surprise") is not None:
+                    surprise_text = f"{c.get('surprise'):+.2f}"
+                    if c.get("surprise_pct") is not None:
+                        surprise_text += f" ({c.get('surprise_pct') * 100:.1f}%)"
+                forecast = "n/a" if c.get("forecast") is None else f"{float(c.get('forecast')):.2f}"
+                actual = "n/a" if c.get("actual") is None else f"{float(c.get('actual')):.2f}"
+                print(
+                    "  "
+                    f"{c.get('name')} | {c.get('currency')} | {c.get('impact')} | "
+                    f"{c.get('time_local_iso')} | Δ={c.get('delta_minutes'):.1f}m | "
+                    f"score={c.get('score'):.2f} | forecast={forecast} actual={actual} surprise={surprise_text}"
+                )
+        raise SystemExit(0)
+
+    if args.attribute_top_moves:
+        from fx_engine.ops import attribution as attribution_ops
+
+        days_back = max(1, int(args.days_back or 7))
+        top_k = max(1, int(args.top_k or 5))
+        oanda = OandaClient()
+        for instrument in pairs_config.list_instruments():
+            try:
+                moves = _compute_top_moves(
+                    instrument=instrument,
+                    days_back=days_back,
+                    top_k=top_k,
+                    oanda=oanda,
+                )
+            except Exception as exc:
+                print(f"[{instrument}] OANDA fetch failed: {exc}")
+                continue
+            if not moves:
+                print(f"[{instrument}] No top moves available.")
+                continue
+
+            print(f"[{instrument}] Attribution for top moves (last {days_back}d):")
+            for item in moves:
+                move_time = item["time_utc"]
+                candidates = attribution_ops.attribute_move_to_events(
+                    instrument,
+                    move_time,
+                    window_minutes=120,
+                    max_candidates=1,
+                )
+                best = candidates[0] if candidates else None
+                if best:
+                    print(
+                        f"  {move_time.isoformat()} | move={item['move_pips']:+.1f}p "
+                        f"({item['move_atr']:.2f} ATR) -> {best.get('name')} "
+                        f"({best.get('currency')}, {best.get('impact')}) Δ={best.get('delta_minutes'):.1f}m "
+                        f"score={best.get('score'):.2f}"
+                    )
+                else:
+                    print(
+                        f"  {move_time.isoformat()} | move={item['move_pips']:+.1f}p "
+                        f"({item['move_atr']:.2f} ATR) -> no candidate"
+                    )
         raise SystemExit(0)
 
     if args.simulate_post_event:
