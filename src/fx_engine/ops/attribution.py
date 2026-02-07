@@ -6,7 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fx_engine.config import pairs as pairs_config
-from fx_engine.data.forexfactory_client import ForexFactoryClient, ForexFactoryEvent
+from fx_engine.data.forexfactory_client import ForexFactoryClient
 
 ET_TZ = ZoneInfo("America/New_York")
 
@@ -20,7 +20,8 @@ def attribute_move_to_events(
     window_minutes: int = 120,
     max_candidates: int = 5,
     include_low: bool = False,
-) -> list[dict]:
+    mode: str = "strict",
+) -> dict:
     base, quote = _parse_pair(pair)
     if move_time_utc.tzinfo is None:
         move_time_utc = move_time_utc.replace(tzinfo=timezone.utc)
@@ -30,28 +31,23 @@ def attribute_move_to_events(
     window_end = move_time_utc + window_delta
 
     snapshots = _load_snapshots(
-        pair=pair,
-        base=base,
-        quote=quote,
+        pair=None,
+        currencies=None,
         window_start=window_start,
         window_end=window_end,
     )
 
     ff = ForexFactoryClient()
-    events, _ = ff.fetch_events_with_meta(
-        days_ahead=max(7, int(window_minutes / 60 / 24) + 2),
-        force_live=True,
+    events, meta = ff.fetch_events_multiweek_with_meta(
+        weeks=("this", "next", "previous"),
         include_past=True,
+        force_live=True,
     )
 
     merged: list[dict] = []
     used_snapshot_ids: set[int] = set()
     for event in events:
-        if event.currency not in {base, quote}:
-            continue
         impact = _impact_from_importance(event.importance)
-        if (impact == "low") and not include_low:
-            continue
         event_utc = event.datetime_et.astimezone(timezone.utc)
         if not (window_start <= event_utc <= window_end):
             continue
@@ -81,16 +77,33 @@ def attribute_move_to_events(
         if idx in used_snapshot_ids:
             continue
         impact = str(snap.get("impact") or "").lower()
-        if (impact == "low") and not include_low:
-            continue
         event_utc = snap.get("event_time_utc")
         if event_utc is None:
             continue
         merged.append(dict(snap))
 
+    base_quote_events = [
+        e
+        for e in merged
+        if e.get("currency") in {base, quote}
+        and (_impact_allowed(e.get("impact"), include_low=include_low))
+    ]
+
+    if mode not in {"strict", "extended"}:
+        mode = "strict"
+
+    candidate_pool = list(base_quote_events)
+    if mode == "extended":
+        high_any = [e for e in merged if str(e.get("impact")).lower() == "high"]
+        if high_any:
+            candidate_pool.extend(_dedupe_events(high_any, candidate_pool))
+        else:
+            medium_any = [e for e in merged if str(e.get("impact")).lower() == "medium"]
+            candidate_pool.extend(_dedupe_events(medium_any, candidate_pool))
+
     pair_cfg = pairs_config.get_pair_config(pair)
     candidates: list[dict] = []
-    for event in merged:
+    for event in candidate_pool:
         event_utc = event.get("event_time_utc")
         if event_utc is None:
             continue
@@ -118,7 +131,11 @@ def attribute_move_to_events(
         )
 
     candidates.sort(key=lambda c: (c["score"], -c["delta_minutes"]), reverse=True)
-    return candidates[: max_candidates or 5]
+    diagnostics = _build_diagnostics(merged=merged, meta=meta)
+    return {
+        "candidates": candidates[: max_candidates or 5],
+        "diagnostics": diagnostics,
+    }
 
 
 def _parse_pair(pair: str) -> tuple[str, str]:
@@ -158,11 +175,47 @@ def _keyword_bonus(event_name: str | None, currency: str | None, pair_cfg: pairs
     return 0.0
 
 
+def _impact_allowed(impact: str | None, *, include_low: bool) -> bool:
+    label = str(impact or "").lower()
+    if label in {"high", "medium"}:
+        return True
+    if include_low and label == "low":
+        return True
+    return False
+
+
+def _dedupe_events(events: list[dict], existing: list[dict]) -> list[dict]:
+    existing_keys = {
+        (e.get("name"), e.get("currency"), e.get("time_local_iso"), e.get("impact"))
+        for e in existing
+    }
+    out: list[dict] = []
+    for e in events:
+        key = (e.get("name"), e.get("currency"), e.get("time_local_iso"), e.get("impact"))
+        if key in existing_keys:
+            continue
+        existing_keys.add(key)
+        out.append(e)
+    return out
+
+
+def _build_diagnostics(*, merged: list[dict], meta: dict) -> dict:
+    times = [e.get("event_time_utc") for e in merged if e.get("event_time_utc") is not None]
+    min_time = min(times).isoformat() if times else None
+    max_time = max(times).isoformat() if times else None
+    return {
+        "loaded_event_count": len(merged),
+        "min_event_time_utc": min_time,
+        "max_event_time_utc": max_time,
+        "calendar_weeks_loaded": meta.get("calendar_weeks_loaded") if isinstance(meta, dict) else None,
+        "calendar_sources": meta.get("calendar_sources") if isinstance(meta, dict) else None,
+    }
+
+
 def _load_snapshots(
     *,
-    pair: str,
-    base: str,
-    quote: str,
+    pair: str | None,
+    currencies: set[str] | None,
     window_start: datetime,
     window_end: datetime,
 ) -> list[dict]:
@@ -179,9 +232,9 @@ def _load_snapshots(
         if not isinstance(payload, dict):
             continue
         currency = payload.get("currency")
-        if currency not in {base, quote}:
+        if currencies is not None and currency not in currencies:
             continue
-        if payload.get("pair") not in {pair, None}:
+        if pair is not None and payload.get("pair") not in {pair, None}:
             continue
         event_time = _parse_event_time(payload.get("time_local_iso"))
         if event_time is None:

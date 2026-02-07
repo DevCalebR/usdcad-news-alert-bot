@@ -95,9 +95,13 @@ def _fetch_calendar_html_live(url: str | None = None) -> tuple[str, int | None, 
 
 
 def _write_calendar_cache(html: str) -> None:
+    _write_calendar_cache_to(CACHE_PATH, html)
+
+
+def _write_calendar_cache_to(path: Path, html: str) -> None:
     try:
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CACHE_PATH.write_text(html, encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(html, encoding="utf-8")
     except Exception as exc:
         LOGGER.warning("Failed writing ForexFactory cache: %s", exc)
 
@@ -250,6 +254,81 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
         return cached_html, cache_meta(True, False, validation)
 
     return "", {
+        "calendar_source": "unavailable",
+        "calendar_source_age_minutes": None,
+        "cache_stale": False,
+        "live_fetch_ok": False,
+        "live_http_status": live_status,
+        "live_final_url": live_url,
+        "parse_suspect": True,
+        "validation_errors": ["live_fetch_failed"],
+    }
+
+
+def _week_cache_path(week: str) -> Path:
+    safe = str(week or "this").replace("/", "_")
+    return Path(f".cache/forexfactory_calendar_{safe}.html")
+
+
+def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) -> tuple[str, dict]:
+    cache_path = _week_cache_path(week)
+    cache_age = _cache_age_minutes(cache_path)
+    cached_html = cache_path.read_text(encoding="utf-8") if cache_path.exists() else ""
+    url = f"{FF_CALENDAR_URL}?week={week}"
+
+    def cache_meta(cache_stale: bool, live_fetch_ok: bool | None, extra: dict) -> dict:
+        return {
+            "calendar_week": week,
+            "calendar_source": "cache",
+            "calendar_source_age_minutes": cache_age,
+            "cache_stale": cache_stale,
+            "live_fetch_ok": live_fetch_ok,
+            **extra,
+        }
+
+    if not force_live and _cache_is_fresh(cache_path, CACHE_TTL_SECONDS) and cached_html:
+        ok, validation = _validate_calendar_html(cached_html)
+        if ok:
+            return cached_html, cache_meta(False, None, validation)
+
+    live_html, live_status, live_url = _fetch_calendar_html_live(url)
+    if live_html:
+        ok, validation = _validate_calendar_html(live_html)
+        live_meta = {
+            "calendar_week": week,
+            "calendar_source": "live_week",
+            "calendar_source_age_minutes": 0,
+            "cache_stale": False,
+            "live_fetch_ok": True,
+            "live_http_status": live_status,
+            "live_final_url": live_url,
+            **validation,
+        }
+        if ok:
+            _write_calendar_cache_to(cache_path, live_html)
+            return live_html, live_meta
+        if cached_html:
+            validation["parse_suspect"] = True
+            return cached_html, cache_meta(True, True, validation)
+        return "", {
+            "calendar_week": week,
+            "calendar_source": "unavailable",
+            "calendar_source_age_minutes": None,
+            "cache_stale": False,
+            "live_fetch_ok": True,
+            "live_http_status": live_status,
+            "live_final_url": live_url,
+            **validation,
+        }
+
+    if cached_html:
+        ok, validation = _validate_calendar_html(cached_html)
+        if not ok:
+            validation["parse_suspect"] = True
+        return cached_html, cache_meta(True, False, validation)
+
+    return "", {
+        "calendar_week": week,
         "calendar_source": "unavailable",
         "calendar_source_age_minutes": None,
         "cache_stale": False,

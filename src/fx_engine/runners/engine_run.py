@@ -299,6 +299,18 @@ if __name__ == "__main__":
         default=5,
         help="How many top moves per pair to attribute (default: 5).",
     )
+    parser.add_argument(
+        "--window-minutes",
+        type=int,
+        default=120,
+        help="Attribution window in minutes (default: 120).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["strict", "extended"],
+        default="strict",
+        help="Attribution mode: strict (base/quote only) or extended (include high-impact fallback).",
+    )
     args = parser.parse_args()
 
     def _compute_top_moves(
@@ -462,14 +474,30 @@ if __name__ == "__main__":
             candidates = attribution_ops.attribute_move_to_events(
                 instrument,
                 move_time,
-                window_minutes=120,
+                window_minutes=int(args.window_minutes or 120),
                 max_candidates=5,
+                mode=str(args.mode or "strict"),
             )
-            if not candidates:
+            diag = candidates.get("diagnostics") if isinstance(candidates, dict) else None
+            if diag:
+                sources = diag.get("calendar_sources") or []
+                source_text = ", ".join(
+                    f"{s.get('week')}:{s.get('calendar_source')}"
+                    for s in sources
+                    if isinstance(s, dict)
+                )
+                print(
+                    f"[{instrument}] Attribution diagnostics: loaded_event_count={diag.get('loaded_event_count')} "
+                    f"min_event_time_utc={diag.get('min_event_time_utc')} "
+                    f"max_event_time_utc={diag.get('max_event_time_utc')} "
+                    f"weeks={diag.get('calendar_weeks_loaded')} sources=[{source_text}]"
+                )
+            cand_list = candidates.get("candidates") if isinstance(candidates, dict) else []
+            if not cand_list:
                 print(f"[{instrument}] No candidate events within window.")
                 continue
             print(f"[{instrument}] Top candidates:")
-            for c in candidates:
+            for c in cand_list:
                 surprise_text = "n/a"
                 if c.get("surprise") is not None:
                     surprise_text = f"{c.get('surprise'):+.2f}"
@@ -512,10 +540,26 @@ if __name__ == "__main__":
                 candidates = attribution_ops.attribute_move_to_events(
                     instrument,
                     move_time,
-                    window_minutes=120,
+                    window_minutes=int(args.window_minutes or 120),
                     max_candidates=1,
+                    mode=str(args.mode or "strict"),
                 )
-                best = candidates[0] if candidates else None
+                diag = candidates.get("diagnostics") if isinstance(candidates, dict) else None
+                if diag:
+                    sources = diag.get("calendar_sources") or []
+                    source_text = ", ".join(
+                        f"{s.get('week')}:{s.get('calendar_source')}"
+                        for s in sources
+                        if isinstance(s, dict)
+                    )
+                    print(
+                        f"[{instrument}] Attribution diagnostics: loaded_event_count={diag.get('loaded_event_count')} "
+                        f"min_event_time_utc={diag.get('min_event_time_utc')} "
+                        f"max_event_time_utc={diag.get('max_event_time_utc')} "
+                        f"weeks={diag.get('calendar_weeks_loaded')} sources=[{source_text}]"
+                    )
+                cand_list = candidates.get("candidates") if isinstance(candidates, dict) else []
+                best = cand_list[0] if cand_list else None
                 if best:
                     print(
                         f"  {move_time.isoformat()} | move={item['move_pips']:+.1f}p "

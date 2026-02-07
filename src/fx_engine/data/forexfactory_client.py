@@ -154,3 +154,63 @@ class ForexFactoryClient:
             **parse_meta,
             **(source_meta or {}),
         }
+
+    def fetch_events_multiweek_with_meta(
+        self,
+        *,
+        weeks: tuple[str, ...] | list[str] | None = None,
+        include_past: bool = True,
+        force_live: bool = False,
+    ) -> tuple[list[ForexFactoryEvent], dict[str, Any]]:
+        weeks = tuple(weeks or ("this", "next", "previous"))
+        all_events: list[ForexFactoryEvent] = []
+        sources: list[dict[str, Any]] = []
+
+        for week in weeks:
+            html, source_meta = calendar_ff._fetch_calendar_html_week_with_meta(
+                week=week,
+                force_live=force_live,
+            )
+            sources.append(
+                {
+                    "week": week,
+                    "calendar_source": source_meta.get("calendar_source"),
+                    "calendar_source_age_minutes": source_meta.get("calendar_source_age_minutes"),
+                    "live_http_status": source_meta.get("live_http_status"),
+                    "live_final_url": source_meta.get("live_final_url"),
+                }
+            )
+            if not html:
+                continue
+            now_et = datetime.now(ET_TZ)
+            events_sorted, parse_meta = parse_forexfactory_events(
+                html,
+                now_et=now_et,
+                days_ahead=7,
+                include_all_day=True,
+                filter_by_window=not include_past,
+            )
+            if parse_meta.get("parse_error"):
+                LOGGER.warning("ForexFactory parse failed (week=%s): %s", week, parse_meta.get("parse_error"))
+                continue
+            all_events.extend(events_sorted)
+
+        unique: dict[tuple, ForexFactoryEvent] = {}
+        for event in all_events:
+            key = (
+                event.name,
+                event.currency,
+                event.datetime_et,
+                int(event.importance or 0),
+            )
+            if key not in unique:
+                unique[key] = event
+        merged = sorted(unique.values(), key=lambda e: e.datetime_et)
+
+        return merged, {
+            "calendar_weeks_loaded": list(weeks),
+            "calendar_sources": sources,
+            "raw_fetch_ok": True,
+            "raw_row_count": None,
+            "parsed_events_count": len(merged),
+        }
