@@ -83,12 +83,31 @@ class EconomicEvent(FxBaseModel):
     actual: float | None = None
 
 
+class CalendarFetchEventPreview(FxBaseModel):
+    name: str
+    currency: str
+    impact: EventImpact
+    time_local_iso: str
+
+
+class CalendarFetchMeta(FxBaseModel):
+    fetch_url: str | None = None
+    fetched_at_utc: str | None = None
+    page_reported_timezone: str | None = None
+    printed_at_text: str | None = None
+    printed_at_utc: str | None = None
+    raw_event_count_in_window: int = 0
+    top_events_preview: list[CalendarFetchEventPreview] = Field(default_factory=list)
+    calendar_html_hash: str | None = None
+
+
 class CatalystState(FxBaseModel):
     available: bool
     error: str | None = None
 
     calendar_source: str = "unavailable"
     calendar_source_age_minutes: int | None = None
+    calendar_fetch: CalendarFetchMeta | None = None
 
     lookahead_hours: int = 72
     relevance_threshold: float
