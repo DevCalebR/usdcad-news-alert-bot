@@ -11,6 +11,8 @@ RegimeLabel = Literal["base_dominant", "quote_dominant", "Neutral_transition"]
 WeeklyBias = Literal["bullish", "bearish", "neutral"]
 TrendDirection = Literal["up", "down", "flat", "unknown"]
 EventImpact = Literal["high", "medium", "low"]
+ExtensionModeUsed = Literal["RANGE", "TREND", "INFERRED_RANGE", "INFERRED_TREND"]
+ReferenceLevelSource = Literal["range_mid", "swing_high", "swing_low", "disabled"]
 
 
 class FxBaseModel(BaseModel):
@@ -127,6 +129,8 @@ class VolatilityState(FxBaseModel):
     atr_pips: float | None = None
 
     reference_level: float | None = None
+    reference_level_source: ReferenceLevelSource | None = None
+    mode_used: ExtensionModeUsed | None = None
     extension_atr: float | None = None
     extension_atr_max: float
 

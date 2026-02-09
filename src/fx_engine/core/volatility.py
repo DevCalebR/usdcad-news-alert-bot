@@ -2,10 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 from fx_engine.config import thresholds
 from fx_engine.core.structure import Candle
 from fx_engine.models.schemas import StructureState, VolatilityState
+
+ExtensionModeUsed = Literal["RANGE", "TREND", "INFERRED_RANGE", "INFERRED_TREND"]
+ReferenceLevelSource = Literal["range_mid", "swing_high", "swing_low", "disabled"]
+
+_INFERRED_RANGE_MID_FRACTION = 0.25
 
 
 @dataclass(frozen=True)
@@ -47,12 +53,100 @@ def extension_atr(*, current_mid: float, reference_level: float, atr_value: floa
     return abs(current_mid - reference_level) / atr_value
 
 
-def reference_level_from_structure(structure: StructureState) -> float | None:
+@dataclass(frozen=True)
+class ExtensionAnchor:
+    reference_level: float | None
+    reference_level_source: ReferenceLevelSource
+    mode_used: ExtensionModeUsed
+
+
+def _normalize_mode(mode: str | None) -> Literal["RANGE", "TREND"] | None:
+    if not mode:
+        return None
+    text = str(mode).strip().lower()
+    if text == "range":
+        return "RANGE"
+    if text == "trend":
+        return "TREND"
+    return None
+
+
+def _infer_extension_mode(
+    *,
+    structure: StructureState,
+    current_mid: float | None,
+) -> ExtensionModeUsed:
+    if structure.weekly_bias == "neutral":
+        return "INFERRED_RANGE"
+
+    swing_high = structure.swing_high
+    swing_low = structure.swing_low
+    range_mid = structure.range_mid
+    if current_mid is None or swing_high is None or swing_low is None or range_mid is None:
+        return "INFERRED_TREND"
+
+    high = max(float(swing_high), float(swing_low))
+    low = min(float(swing_high), float(swing_low))
+    if not (low <= float(current_mid) <= high):
+        return "INFERRED_TREND"
+
+    span = high - low
+    if span <= 0:
+        return "INFERRED_TREND"
+
+    mid_dist = abs(float(current_mid) - float(range_mid))
+    if mid_dist <= span * _INFERRED_RANGE_MID_FRACTION:
+        return "INFERRED_RANGE"
+    return "INFERRED_TREND"
+
+
+def choose_extension_anchor(
+    *,
+    structure: StructureState,
+    current_mid: float | None,
+    mode: str | None = None,
+) -> ExtensionAnchor:
+    # Extension anchor rules:
+    # - RANGE: anchor to range_mid.
+    # - TREND: bullish -> swing_high, bearish -> swing_low, neutral -> range_mid or disabled.
+    # - If mode is missing, infer RANGE when weekly bias is neutral or price is near mid within the swing range.
+    mode_hint = _normalize_mode(mode or getattr(structure, "mode", None))
+    if mode_hint is None:
+        mode_used: ExtensionModeUsed = _infer_extension_mode(structure=structure, current_mid=current_mid)
+    else:
+        mode_used = mode_hint
+
+    if mode_used in {"RANGE", "INFERRED_RANGE"}:
+        return ExtensionAnchor(
+            reference_level=structure.range_mid,
+            reference_level_source="range_mid",
+            mode_used=mode_used,
+        )
+
     if structure.weekly_bias == "bullish":
-        return structure.swing_low
+        return ExtensionAnchor(
+            reference_level=structure.swing_high,
+            reference_level_source="swing_high",
+            mode_used=mode_used,
+        )
     if structure.weekly_bias == "bearish":
-        return structure.swing_high
-    return structure.range_mid
+        return ExtensionAnchor(
+            reference_level=structure.swing_low,
+            reference_level_source="swing_low",
+            mode_used=mode_used,
+        )
+
+    if structure.range_mid is None:
+        return ExtensionAnchor(
+            reference_level=None,
+            reference_level_source="disabled",
+            mode_used=mode_used,
+        )
+    return ExtensionAnchor(
+        reference_level=structure.range_mid,
+        reference_level_source="range_mid",
+        mode_used=mode_used,
+    )
 
 
 def compute_volatility_state(
@@ -64,11 +158,13 @@ def compute_volatility_state(
     daily_candles: list[Candle],
     structure: StructureState,
     atr_periods: int | None = None,
+    mode: str | None = None,
 ) -> VolatilityState:
     periods = thresholds.ATR_PERIODS if atr_periods is None else int(atr_periods)
     atr_value = atr(daily_candles, periods=periods)
     spread = spread_pips(bid=pricing.bid, ask=pricing.ask, pip_multiplier=pip_multiplier)
-    ref_level = reference_level_from_structure(structure)
+    anchor = choose_extension_anchor(structure=structure, current_mid=pricing.mid, mode=mode)
+    ref_level = anchor.reference_level
     ext_max = thresholds.EXTENSION_ATR_MAX if extension_atr_max is None else float(extension_atr_max)
 
     ext = None
@@ -82,7 +178,7 @@ def compute_volatility_state(
         filters.append("spread_wide")
     if atr_value is None:
         warnings.append("atr_unavailable")
-    if ref_level is None:
+    if ref_level is None and anchor.reference_level_source != "disabled":
         warnings.append("reference_level_unavailable")
     if ext is not None and ext > 4.0:
         filters.append("extreme_extension")
@@ -103,6 +199,8 @@ def compute_volatility_state(
         atr=atr_value,
         atr_pips=atr_pips,
         reference_level=ref_level,
+        reference_level_source=anchor.reference_level_source,
+        mode_used=anchor.mode_used,
         extension_atr=ext,
         extension_atr_max=ext_max,
         filters=filters,
