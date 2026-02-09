@@ -209,3 +209,46 @@ def test_calendar_printed_time_mismatch_warning():
         lookahead_hours=72,
     )
     assert "calendar_printed_time_mismatch" in state.warnings
+
+
+def test_calendar_timezone_fallback_to_env(monkeypatch):
+    monkeypatch.setenv("TIMEZONE", "America/New_York")
+    now = datetime.now(ET)
+    events = [
+        ForexFactoryEvent(
+            name="CPI",
+            currency="USD",
+            importance=3,
+            datetime_et=now + timedelta(hours=2),
+            forecast=None,
+            previous=None,
+            actual=None,
+        )
+    ]
+    ff = FakeFF(
+        events=events,
+        meta={
+            "calendar_source": "live",
+            "calendar_source_age_minutes": 0,
+            "fetch_url": "https://www.forexfactory.com/calendar",
+            "fetched_at_utc": "2026-02-09T02:00:00+00:00",
+            "page_reported_timezone": "America/New",
+            "printed_at_text": "Printed Feb 8, 2026 at 7:31pm",
+        },
+    )
+    pair_cfg = PairConfig(instrument="USD_JPY", pip_multiplier=100)
+    state = catalyst.compute_catalyst_state(
+        pair="USD_JPY",
+        base_currency="USD",
+        quote_currency="JPY",
+        regime=_regime("base_dominant"),
+        ff=ff,  # type: ignore[arg-type]
+        pair_cfg=pair_cfg,
+        relevance_threshold=0.75,
+        lookahead_hours=72,
+    )
+    assert state.calendar_fetch is not None
+    assert state.calendar_fetch.page_reported_timezone is None
+    assert state.calendar_fetch.printed_at_utc == "2026-02-09T00:31:00+00:00"
+    assert "calendar_timezone_fallback_to_env" in state.warnings
+    assert "printed_time_unparsed_or_ambiguous" not in state.warnings

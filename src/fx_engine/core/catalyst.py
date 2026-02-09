@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
@@ -46,6 +47,16 @@ def _merge_warnings(base: list[str], extra: list[str]) -> list[str]:
     return base
 
 
+def _validate_timezone(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        ZoneInfo(str(value))
+    except Exception:
+        return None
+    return str(value)
+
+
 def _build_calendar_fetch(
     *,
     meta: dict,
@@ -62,10 +73,12 @@ def _build_calendar_fetch(
     raw_url = meta.get("fetch_url") or meta.get("live_final_url")
     fetch_url = str(raw_url) if raw_url else None
     fetched_at_utc = str(meta.get("fetched_at_utc") or "") or None
-    page_reported_timezone = meta.get("page_reported_timezone") if "page_reported_timezone" in meta else None
+    raw_timezone = meta.get("page_reported_timezone") if "page_reported_timezone" in meta else None
+    page_reported_timezone = _validate_timezone(raw_timezone)
     printed_at_text = meta.get("printed_at_text") if "printed_at_text" in meta else None
     calendar_html_hash = meta.get("calendar_html_hash") if "calendar_html_hash" in meta else None
     printed_at_utc: str | None = None
+    warnings: list[str] = []
 
     cutoff = now_et + timedelta(hours=lookahead_hours)
     window_events: list[ForexFactoryEvent] = []
@@ -87,10 +100,16 @@ def _build_calendar_fetch(
             )
         )
 
-    if printed_at_text and page_reported_timezone:
+    tz_for_printed = page_reported_timezone
+    if not tz_for_printed:
+        tz_for_printed = _validate_timezone(os.getenv("TIMEZONE", "America/New_York"))
+        if tz_for_printed:
+            warnings.append("calendar_timezone_fallback_to_env")
+
+    if printed_at_text and tz_for_printed:
         printed_at_utc = _parse_printed_at_utc(
             printed_at_text=printed_at_text,
-            page_reported_timezone=str(page_reported_timezone),
+            page_reported_timezone=str(tz_for_printed),
         )
 
     calendar_fetch = CalendarFetchMeta(
@@ -104,7 +123,6 @@ def _build_calendar_fetch(
         calendar_html_hash=str(calendar_html_hash) if calendar_html_hash else None,
     )
 
-    warnings: list[str] = []
     if "page_reported_timezone" in meta and not page_reported_timezone:
         warnings.append("calendar_timezone_unparsed")
     if printed_at_text and (printed_at_utc is None):

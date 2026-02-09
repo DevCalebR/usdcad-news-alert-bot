@@ -61,16 +61,27 @@ def _normalize_tz_token(token: str) -> str | None:
     return cleaned or None
 
 
+def _validate_timezone(token: str | None) -> str | None:
+    if not token:
+        return None
+    try:
+        ZoneInfo(str(token))
+    except Exception:
+        return None
+    return str(token)
+
+
 def _parse_timezone_from_text(text: str) -> str | None:
     if not text:
         return None
-    match = re.search(r"Calendar Time Zone:\s*([A-Za-z_]+/[A-Za-z_]+)", text, re.IGNORECASE)
-    if match:
-        return _normalize_tz_token(match.group(1))
     match = re.search(r"Calendar Time Zone:\s*([A-Za-z_]+/[A-Za-z_ ]+)", text, re.IGNORECASE)
-    if match:
-        return _normalize_tz_token(match.group(1))
-    return None
+    candidate = _normalize_tz_token(match.group(1)) if match else None
+    valid = _validate_timezone(candidate)
+    if valid:
+        return valid
+    match = re.search(r"\b([A-Za-z_]+/[A-Za-z_ ]+)\b", text)
+    candidate = _normalize_tz_token(match.group(1)) if match else None
+    return _validate_timezone(candidate)
 
 
 def _parse_page_reported_timezone(html: str) -> str | None:
