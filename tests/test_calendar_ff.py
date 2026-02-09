@@ -21,7 +21,7 @@ def test_fetch_events_usdcad_ff_parses_and_filters(monkeypatch):
     monkeypatch.setattr(
         calendar_ff,
         "_fetch_calendar_html_with_meta",
-        lambda: (
+        lambda *args, **kwargs: (
             html,
             {
                 "calendar_source": "live",
@@ -49,7 +49,7 @@ def test_snapshot_written_after_successful_parse(monkeypatch, tmp_path):
     monkeypatch.setattr(
         calendar_ff,
         "_fetch_calendar_html_with_meta",
-        lambda: (
+        lambda *args, **kwargs: (
             html,
             {
                 "calendar_source": "live",
@@ -103,7 +103,7 @@ def test_snapshot_fallback_used_when_live_fails_and_cache_missing(monkeypatch, t
     monkeypatch.setattr(
         calendar_ff,
         "_fetch_calendar_html_with_meta",
-        lambda: ("", {"calendar_source": "unavailable", "calendar_source_age_minutes": None, "live_fetch_ok": False}),
+        lambda *args, **kwargs: ("", {"calendar_source": "unavailable", "calendar_source_age_minutes": None, "live_fetch_ok": False}),
     )
 
     events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=1)
@@ -144,10 +144,32 @@ def test_snapshot_too_old_returns_unavailable(monkeypatch, tmp_path):
     monkeypatch.setattr(
         calendar_ff,
         "_fetch_calendar_html_with_meta",
-        lambda: ("", {"calendar_source": "unavailable", "calendar_source_age_minutes": None, "live_fetch_ok": False}),
+        lambda *args, **kwargs: ("", {"calendar_source": "unavailable", "calendar_source_age_minutes": None, "live_fetch_ok": False}),
     )
 
     events, meta = calendar_ff.fetch_events_usdcad_ff_with_meta(days_ahead=1)
 
     assert events == []
     assert meta["calendar_source"] == "unavailable"
+
+
+def test_calendar_audit_meta_parses_timezone_and_fetch_url(monkeypatch, tmp_path):
+    fixture_path = Path("tests/fixtures/forexfactory_calendar_sample.html")
+    html = fixture_path.read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(calendar_ff, "CACHE_PATH", tmp_path / "ff_cache.html")
+    monkeypatch.setattr(
+        calendar_ff,
+        "_fetch_calendar_html_live",
+        lambda url=None: (html, 200, "https://www.forexfactory.com/calendar?week=this"),
+    )
+    monkeypatch.setattr(calendar_ff, "_validate_calendar_html", lambda html, now_et=None: (True, {}))
+
+    html_out, meta = calendar_ff._fetch_calendar_html_with_meta(force_live=True)
+
+    assert html_out == html
+    assert meta["fetch_url"] == "https://www.forexfactory.com/calendar?week=this"
+    assert meta["page_reported_timezone"] == "America/New_York"
+    assert meta["printed_at_text"] == "Printed Feb 8, 2026 at 7:31pm"
+    assert meta["calendar_html_hash"]
+    assert meta["fetched_at_utc"]

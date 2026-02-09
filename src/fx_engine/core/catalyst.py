@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import re
 from zoneinfo import ZoneInfo
 
 from fx_engine.config import pairs as pairs_config
 from fx_engine.config import thresholds
 from fx_engine.data.forexfactory_client import ForexFactoryClient, ForexFactoryEvent
 from fx_engine.models.schemas import (
+    CalendarFetchEventPreview,
+    CalendarFetchMeta,
     CatalystState,
     EconomicEvent,
     EventImpact,
@@ -30,6 +33,163 @@ class SelectedEvent:
 
 def _impact_from_importance(importance: int) -> EventImpact:
     return _IMPORTANCE_TO_IMPACT.get(int(importance or 0), "low")
+
+
+def _merge_warnings(base: list[str], extra: list[str]) -> list[str]:
+    if not extra:
+        return base
+    seen = set(base)
+    for item in extra:
+        if item not in seen:
+            base.append(item)
+            seen.add(item)
+    return base
+
+
+def _build_calendar_fetch(
+    *,
+    meta: dict,
+    events: list[ForexFactoryEvent],
+    now_et: datetime,
+    lookahead_hours: int,
+) -> tuple[CalendarFetchMeta | None, list[str]]:
+    if not isinstance(meta, dict):
+        return None, []
+    source = str(meta.get("calendar_source") or "").strip().lower()
+    if not source or source == "unavailable":
+        return None, []
+
+    raw_url = meta.get("fetch_url") or meta.get("live_final_url")
+    fetch_url = str(raw_url) if raw_url else None
+    fetched_at_utc = str(meta.get("fetched_at_utc") or "") or None
+    page_reported_timezone = meta.get("page_reported_timezone") if "page_reported_timezone" in meta else None
+    printed_at_text = meta.get("printed_at_text") if "printed_at_text" in meta else None
+    calendar_html_hash = meta.get("calendar_html_hash") if "calendar_html_hash" in meta else None
+    printed_at_utc: str | None = None
+
+    cutoff = now_et + timedelta(hours=lookahead_hours)
+    window_events: list[ForexFactoryEvent] = []
+    for event in events:
+        if event.datetime_et is None:
+            continue
+        if now_et <= event.datetime_et <= cutoff:
+            window_events.append(event)
+    window_events.sort(key=lambda e: e.datetime_et)
+
+    preview: list[CalendarFetchEventPreview] = []
+    for event in window_events[:5]:
+        preview.append(
+            CalendarFetchEventPreview(
+                name=event.name,
+                currency=event.currency,
+                impact=_impact_from_importance(event.importance),
+                time_local_iso=event.datetime_et.isoformat(),
+            )
+        )
+
+    if printed_at_text and page_reported_timezone:
+        printed_at_utc = _parse_printed_at_utc(
+            printed_at_text=printed_at_text,
+            page_reported_timezone=str(page_reported_timezone),
+        )
+
+    calendar_fetch = CalendarFetchMeta(
+        fetch_url=fetch_url,
+        fetched_at_utc=fetched_at_utc,
+        page_reported_timezone=page_reported_timezone,
+        printed_at_text=printed_at_text,
+        printed_at_utc=printed_at_utc,
+        raw_event_count_in_window=len(window_events),
+        top_events_preview=preview,
+        calendar_html_hash=str(calendar_html_hash) if calendar_html_hash else None,
+    )
+
+    warnings: list[str] = []
+    if "page_reported_timezone" in meta and not page_reported_timezone:
+        warnings.append("calendar_timezone_unparsed")
+    if printed_at_text and (printed_at_utc is None):
+        warnings.append("printed_time_unparsed_or_ambiguous")
+    if printed_at_utc and fetched_at_utc:
+        try:
+            def _normalize_iso(value: str) -> str:
+                text = str(value).strip()
+                if text.endswith("Z"):
+                    return text[:-1] + "+00:00"
+                return text
+
+            printed_dt = datetime.fromisoformat(_normalize_iso(str(printed_at_utc)))
+            fetched_dt = datetime.fromisoformat(_normalize_iso(str(fetched_at_utc)))
+            if printed_dt.tzinfo is None:
+                printed_dt = printed_dt.replace(tzinfo=timezone.utc)
+            if fetched_dt.tzinfo is None:
+                fetched_dt = fetched_dt.replace(tzinfo=timezone.utc)
+            delta_min = abs((fetched_dt - printed_dt).total_seconds()) / 60.0
+            if delta_min > 30:
+                warnings.append("calendar_printed_time_mismatch")
+        except Exception:
+            warnings.append("calendar_time_delta_unparseable")
+            LOGGER.debug("Calendar printed/fetched delta parse failed.", exc_info=True)
+
+    return calendar_fetch, warnings
+
+
+def _parse_printed_at_utc(*, printed_at_text: str, page_reported_timezone: str) -> str | None:
+    if not printed_at_text or not page_reported_timezone:
+        return None
+    try:
+        tz = ZoneInfo(page_reported_timezone)
+    except Exception:
+        return None
+
+    text = str(printed_at_text).strip()
+    if not text:
+        return None
+    if text.lower().startswith("printed"):
+        text = text[len("printed") :].strip()
+    text = text.replace(",", " ")
+    text = re.sub(r"\s+", " ", text)
+
+    match = re.search(
+        r"(?P<month>[A-Za-z]{3,9})\s+(?P<day>\d{1,2})(?:,\s*)?\s+(?P<year>\d{4})"
+        r"(?:\s+at)?\s+(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[AaPp][Mm])",
+        text,
+    )
+    if not match:
+        return None
+
+    month_text = match.group("month")
+    month_num = None
+    for fmt in ("%b", "%B"):
+        try:
+            month_num = datetime.strptime(month_text, fmt).month
+            break
+        except ValueError:
+            continue
+    if month_num is None:
+        return None
+
+    try:
+        day = int(match.group("day"))
+        year = int(match.group("year"))
+        hour = int(match.group("hour"))
+        minute = int(match.group("minute") or 0)
+    except Exception:
+        return None
+
+    ampm = match.group("ampm").lower()
+    if hour < 1 or hour > 12:
+        return None
+    if ampm == "pm" and hour != 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+
+    try:
+        dt_local = datetime(year, month_num, day, hour, minute, tzinfo=tz)
+    except Exception:
+        return None
+
+    return dt_local.astimezone(timezone.utc).isoformat()
 
 
 def _select_next_relevant_event(
@@ -273,32 +433,45 @@ def compute_catalyst_state(
         except Exception:
             age = None
 
+    calendar_fetch, calendar_warnings = _build_calendar_fetch(
+        meta=meta,
+        events=events,
+        now_et=now_et,
+        lookahead_hours=lookahead,
+    )
+    if calendar_fetch is not None:
+        LOGGER.debug("Calendar audit (%s): %s", pair, calendar_fetch.model_dump(mode="json"))
+
     if parse_suspect or not events:
+        warnings = _merge_warnings(["calendar_parse_suspect"], calendar_warnings)
         return CatalystState(
             available=False,
             error="calendar_parse_suspect",
             calendar_source=source,
             calendar_source_age_minutes=age,
+            calendar_fetch=calendar_fetch,
             lookahead_hours=lookahead,
             relevance_threshold=thresh,
             next_event=None,
             relevance_score=0.0,
             within_blackout_window=False,
-            warnings=["calendar_parse_suspect"],
+            warnings=warnings,
         )
 
     if not raw_ok or source == "unavailable":
+        warnings = _merge_warnings(["calendar_unavailable"], calendar_warnings)
         return CatalystState(
             available=False,
             error="calendar_unavailable",
             calendar_source=source,
             calendar_source_age_minutes=age,
+            calendar_fetch=calendar_fetch,
             lookahead_hours=lookahead,
             relevance_threshold=thresh,
             next_event=None,
             relevance_score=0.0,
             within_blackout_window=False,
-            warnings=["calendar_unavailable"],
+            warnings=warnings,
         )
 
     selected = _select_next_preferred_impact_event(
@@ -362,10 +535,12 @@ def compute_catalyst_state(
                 warnings.append("calendar_parse_suspect")
         except Exception:
             pass
+        warnings = _merge_warnings(warnings, calendar_warnings)
         return CatalystState(
             available=True,
             calendar_source=source,
             calendar_source_age_minutes=age,
+            calendar_fetch=calendar_fetch,
             lookahead_hours=lookahead,
             relevance_threshold=thresh,
             next_event=None,
@@ -408,10 +583,12 @@ def compute_catalyst_state(
         actual=selected.event.actual,
     )
 
+    warnings = _merge_warnings([], calendar_warnings)
     return CatalystState(
         available=True,
         calendar_source=source,
         calendar_source_age_minutes=age,
+        calendar_fetch=calendar_fetch,
         lookahead_hours=lookahead,
         relevance_threshold=thresh,
         next_event=event_model,
@@ -424,5 +601,5 @@ def compute_catalyst_state(
         blackout_pre_minutes=pre,
         blackout_post_minutes=post,
         within_blackout_window=within,
-        warnings=[],
+        warnings=warnings,
     )

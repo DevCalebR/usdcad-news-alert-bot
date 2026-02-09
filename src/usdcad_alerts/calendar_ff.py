@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -41,6 +42,111 @@ def parse_number(value: str):
     if suffix == "B":
         return number * 1_000_000_000
     return number
+
+
+def _extract_page_text(html: str) -> str:
+    if not html:
+        return ""
+    try:
+        soup = BeautifulSoup(html, "lxml")
+        return soup.get_text(" ", strip=True)
+    except Exception:
+        return str(html)
+
+
+def _normalize_tz_token(token: str) -> str | None:
+    if not token:
+        return None
+    cleaned = re.sub(r"\s+", "_", str(token).strip())
+    return cleaned or None
+
+
+def _parse_timezone_from_text(text: str) -> str | None:
+    if not text:
+        return None
+    match = re.search(r"Calendar Time Zone:\s*([A-Za-z_]+/[A-Za-z_]+)", text, re.IGNORECASE)
+    if match:
+        return _normalize_tz_token(match.group(1))
+    match = re.search(r"Calendar Time Zone:\s*([A-Za-z_]+/[A-Za-z_ ]+)", text, re.IGNORECASE)
+    if match:
+        return _normalize_tz_token(match.group(1))
+    return None
+
+
+def _parse_page_reported_timezone(html: str) -> str | None:
+    if not html:
+        return None
+    try:
+        soup = BeautifulSoup(html, "lxml")
+        for node in soup.select("[class*='timezone'], [id*='timezone']"):
+            text = node.get_text(" ", strip=True)
+            tz = _parse_timezone_from_text(text)
+            if tz:
+                return tz
+    except Exception:
+        pass
+
+    text = _extract_page_text(html)
+    return _parse_timezone_from_text(text)
+
+
+def _parse_printed_at_text(html: str) -> str | None:
+    if not html:
+        return None
+
+    def extract_printed(text: str) -> str | None:
+        if not text:
+            return None
+        clean = re.sub(r"\s+", " ", text).strip()
+        match = re.search(
+            r"(Printed\s+[A-Za-z]{3,9}\s+\d{1,2}(?:,\s*)?\s+\d{4}(?:\s+at)?\s+"
+            r"\d{1,2}(?::\d{2})?\s*[AaPp][Mm])",
+            clean,
+        )
+        if match:
+            return match.group(1).strip()
+        return None
+
+    try:
+        soup = BeautifulSoup(html, "lxml")
+        for node in soup.select("[class*='printed'], [id*='printed']"):
+            text = node.get_text(" ", strip=True)
+            parsed = extract_printed(text)
+            if parsed:
+                return parsed
+        node = soup.find(string=re.compile(r"\bPrinted\b", re.IGNORECASE))
+        if node:
+            parsed = extract_printed(str(node))
+            if parsed:
+                return parsed
+    except Exception:
+        pass
+
+    return extract_printed(_extract_page_text(html))
+
+
+def _calendar_html_hash(html: str) -> str | None:
+    if not html:
+        return None
+    return hashlib.sha256(html.encode("utf-8")).hexdigest()
+
+
+def _calendar_audit_meta(html: str) -> dict[str, Any]:
+    return {
+        "page_reported_timezone": _parse_page_reported_timezone(html),
+        "printed_at_text": _parse_printed_at_text(html),
+        "calendar_html_hash": _calendar_html_hash(html),
+    }
+
+
+def _cache_mtime_iso(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    try:
+        dt = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        return dt.isoformat()
+    except Exception:
+        return None
 
 
 def _cache_is_fresh(path: Path, ttl_seconds: int) -> bool:
@@ -185,6 +291,7 @@ def _validate_calendar_html(html: str, *, now_et: datetime | None = None) -> tup
 def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, dict]:
     cache_age = _cache_age_minutes(CACHE_PATH)
     cached_html = CACHE_PATH.read_text(encoding="utf-8") if CACHE_PATH.exists() else ""
+    cache_fetched_at = _cache_mtime_iso(CACHE_PATH)
 
     def cache_meta(cache_stale: bool, live_fetch_ok: bool | None, extra: dict) -> dict:
         return {
@@ -192,6 +299,9 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
             "calendar_source_age_minutes": cache_age,
             "cache_stale": cache_stale,
             "live_fetch_ok": live_fetch_ok,
+            "fetch_url": FF_CALENDAR_URL,
+            "fetched_at_utc": cache_fetched_at,
+            **(_calendar_audit_meta(cached_html) if cached_html else {}),
             **extra,
         }
 
@@ -202,11 +312,13 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
         # Cache is fresh but suspect; try live to recover.
 
     live_html, live_status, live_url = _fetch_calendar_html_live()
+    live_fetched_at = datetime.now(timezone.utc).isoformat()
     if live_html:
         ok, validation = _validate_calendar_html(live_html)
         if not ok and "no_events_next_7d" in set(validation.get("validation_errors") or []):
             next_url = f"{FF_CALENDAR_URL}?week=next"
             next_html, next_status, next_final_url = _fetch_calendar_html_live(next_url)
+            next_fetched_at = datetime.now(timezone.utc).isoformat()
             if next_html:
                 next_ok, next_validation = _validate_calendar_html(next_html)
                 next_meta = {
@@ -216,6 +328,9 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
                     "live_fetch_ok": True,
                     "live_http_status": next_status,
                     "live_final_url": next_final_url,
+                    "fetch_url": next_final_url or next_url,
+                    "fetched_at_utc": next_fetched_at,
+                    **_calendar_audit_meta(next_html),
                     **next_validation,
                 }
                 if next_ok:
@@ -228,6 +343,9 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
             "live_fetch_ok": True,
             "live_http_status": live_status,
             "live_final_url": live_url,
+            "fetch_url": live_url or FF_CALENDAR_URL,
+            "fetched_at_utc": live_fetched_at,
+            **_calendar_audit_meta(live_html),
             **validation,
         }
         if ok:
@@ -244,6 +362,8 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
             "live_fetch_ok": True,
             "live_http_status": live_status,
             "live_final_url": live_url,
+            "fetch_url": live_url or FF_CALENDAR_URL,
+            "fetched_at_utc": live_fetched_at,
             **validation,
         }
 
@@ -260,6 +380,8 @@ def _fetch_calendar_html_with_meta(*, force_live: bool = False) -> tuple[str, di
         "live_fetch_ok": False,
         "live_http_status": live_status,
         "live_final_url": live_url,
+        "fetch_url": live_url or FF_CALENDAR_URL,
+        "fetched_at_utc": live_fetched_at,
         "parse_suspect": True,
         "validation_errors": ["live_fetch_failed"],
     }
@@ -275,6 +397,7 @@ def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) 
     cache_age = _cache_age_minutes(cache_path)
     cached_html = cache_path.read_text(encoding="utf-8") if cache_path.exists() else ""
     url = f"{FF_CALENDAR_URL}?week={week}"
+    cache_fetched_at = _cache_mtime_iso(cache_path)
 
     def cache_meta(cache_stale: bool, live_fetch_ok: bool | None, extra: dict) -> dict:
         return {
@@ -283,6 +406,9 @@ def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) 
             "calendar_source_age_minutes": cache_age,
             "cache_stale": cache_stale,
             "live_fetch_ok": live_fetch_ok,
+            "fetch_url": url,
+            "fetched_at_utc": cache_fetched_at,
+            **(_calendar_audit_meta(cached_html) if cached_html else {}),
             **extra,
         }
 
@@ -292,6 +418,7 @@ def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) 
             return cached_html, cache_meta(False, None, validation)
 
     live_html, live_status, live_url = _fetch_calendar_html_live(url)
+    live_fetched_at = datetime.now(timezone.utc).isoformat()
     if live_html:
         ok, validation = _validate_calendar_html(live_html)
         live_meta = {
@@ -302,6 +429,9 @@ def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) 
             "live_fetch_ok": True,
             "live_http_status": live_status,
             "live_final_url": live_url,
+            "fetch_url": live_url or url,
+            "fetched_at_utc": live_fetched_at,
+            **_calendar_audit_meta(live_html),
             **validation,
         }
         if ok:
@@ -318,6 +448,8 @@ def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) 
             "live_fetch_ok": True,
             "live_http_status": live_status,
             "live_final_url": live_url,
+            "fetch_url": live_url or url,
+            "fetched_at_utc": live_fetched_at,
             **validation,
         }
 
@@ -335,6 +467,8 @@ def _fetch_calendar_html_week_with_meta(*, week: str, force_live: bool = False) 
         "live_fetch_ok": False,
         "live_http_status": live_status,
         "live_final_url": live_url,
+        "fetch_url": live_url or url,
+        "fetched_at_utc": live_fetched_at,
         "parse_suspect": True,
         "validation_errors": ["live_fetch_failed"],
     }
